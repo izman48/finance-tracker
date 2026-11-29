@@ -57,7 +57,7 @@ from app.schemas import (
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
-from app.services import analytics_service
+from app.services import analytics_service, engine_check
 from app.services.analytics import card_links, card_payments
 from app.services.claude_keep import (
     PENDING, applied_dismissals, claude_rows, commitment_keep, held_values, keep_kind, pending_ids, record_user_edit,
@@ -85,6 +85,17 @@ def get_summary(
     """Dashboard cashflow summary: safe-to-spend, available cash, owed, etc."""
     limit_user("summary", current_user.id)  # decrypts the whole ledger
     return CashflowSummary(**analytics_service.get_summary(db, current_user))
+
+
+@router.get("/engine-check")
+def get_engine_check(
+    current_user: CurrentUser,
+    db: Annotated[Session, Depends(get_db)],
+) -> dict:
+    """Your own data through the old engine and the new one, side by side,
+    with the parts where they differ. Read-only, and for the web session
+    only: it is a check for the person whose data it is, not a feature."""
+    return engine_check.check(db, current_user)
 
 
 @router.get("/net-worth-history", response_model=list[NetWorthPoint])

@@ -50,6 +50,12 @@ api/app/
                 forecast, spending, net_worth, summary — analytics_service.py
                 is a compatibility shim), truelayer, categorization,
                 email_service
+  engine/       new cashflow engine, not yet used by any route: plain arithmetic
+                over accounts, transactions and plans, no database. Rules in
+                ENGINE_DESIGN.md; one test per example in ENGINE_EXAMPLES.md.
+                services/engine_reader.py reads today's tables into it, and
+                GET /analytics/engine-check (web session only) shows both
+                engines' answers side by side
   models/ schemas/ core/   (core: security.py = JWT+hashing, encryption.py = Fernet)
   migrations/   Alembic
   tests/        unit/ + integration/ (pytest)

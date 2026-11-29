@@ -13,6 +13,7 @@ or zero breaches, late income and the budget projection.
 |---|---|---|
 | `GET /api/v1/analytics/summary` | `CurrentUserOrMcpRead` | Also returns the totals Claude's unkept changes are holding back, `total_owed` (cards + liabilities) and each card's current `statement` (T-10-14a, see accounts.md). |
 | `GET /api/v1/analytics/forecast` | `CurrentUserOrMcpRead` | `horizon` = `payday` (default), `month` or N days (max 730). Adds `late_income`, `late_planned`, `budget_projection`. |
+| `GET /api/v1/analytics/engine-check` | `CurrentUser` (web only) | Temporary: runs the old engine and the new one (`app/engine`, not yet used by any screen) on the caller's data, side by side, with what paid each plan and near misses. No UI calls it. Goes when the old engine does; see `ENGINE_DIFFERENCES.md`. |
 | `GET /api/v1/plan` | `CurrentUser` (web only), `limit_user("plan")` | Plan (T-24-4, rebuilt T-25-2): Money in, Commitments by group, Budgets and Left over for the pay cycle; also read by Budgets (T-25-3); see "Plan" below. |
 
 **Tables**: none of its own. Reads `accounts`, `account_settings`,
@@ -122,7 +123,7 @@ only; no MCP tool reads it. Tests: `tests/integration/test_plan.py`.
 | 1 Tables | none. |
 | 2 Purge | Inputs are purged; `test_reset_purge.py` calls both routes after a purge. |
 | 3 Deletion | Inputs cascade. |
-| 4 Demo mode | Both served; sample forecast has no late, per-account breach or budget fields. |
+| 4 Demo mode | `engine-check` is not called by the UI, so needs no sample. Summary and forecast both served; sample forecast has no late, per-account breach or budget fields. |
 | 5 Ownership | n/a. |
 | 6 Scopes | `finance:read`. |
 | 7 Claude tools | `cashflow_summary`, `forecast`. |

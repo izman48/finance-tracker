@@ -93,8 +93,10 @@ def get_engine_check(
     db: Annotated[Session, Depends(get_db)],
 ) -> dict:
     """Your own data through the old engine and the new one, side by side,
-    with the parts where they differ. Read-only, and for the web session
-    only: it is a check for the person whose data it is, not a feature."""
+    with the parts where they differ. It changes no money data (working out
+    which bill is a card's repayment can save a link between the two, as
+    the summary does). For the web session only: it is a check for the
+    person whose data it is, not a feature."""
     return engine_check.check(db, current_user)
 
 

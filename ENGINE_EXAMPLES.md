@@ -45,14 +45,16 @@ overdue: if it was not paid, the card still owes it, and it is expected again.
 
 A transaction pays a plan if it goes the same way, is from the plan's payee,
 and is between half and twice the amount. A plan with only a name you typed
-("Car service") is paid by the exact amount, or within £1 or 2% if the payee
-shares a word with the name.
+("Car service") is paid only by a payee that shares a word with the name,
+within £1 or 2% of the amount. The exact amount alone is not enough.
 
-It pays the plan's latest date on or before it, if that one is still owed: a
-late payment pays what is late. Only when nothing is owed does it pay the
-next date early, by up to half the gap between payments (15 days for a
-monthly plan, 3 for a weekly one, 7 for a one-off). Where two plans fit, the
-closer amount wins.
+Money out pays the plan's latest date on or before it, if that one is still
+owed: a late payment pays what is late. Only when nothing is owed does it
+pay the next date early, by up to half the gap between payments (15 days for
+a monthly plan, 3 for a weekly one, 7 for a one-off). Money in does the
+opposite: it pays the next date if it is early enough, and only otherwise a
+date that has passed, so pay is never expected twice. A one-off can be paid
+up to 30 days after its date. Where two plans fit, the closer amount wins.
 
 Income that has not arrived by its date is late from the next day.
 
@@ -75,6 +77,9 @@ Income that has not arrived by its date is late from the next day.
 - **B6b. Income early.** Salary expected on 25 March arrives on 20 March. The
   25 March payment is paid. Nothing more is expected on 25 March; the next
   salary is 25 April.
+- **B6c. Income early after one not seen.** February's pay came with a
+  bonus, £4,500, so it paid nothing. March's £2,000 arrives early, on
+  20 March. It pays 25 March, not February, and the next payday is 25 April.
 - **B7. Skip.** You skip the gym's 1 April payment. It does not count. 1 May
   still does.
 - **B8. One transaction, one payment.** The weekly £10 was not paid on
@@ -105,12 +110,17 @@ Income that has not arrived by its date is late from the next day.
   1 February and never paid. On 1 March the March payment falls due. From then
   only March's counts; February's is dropped.
 
-- **B15. A plan you named yourself.** "Car service", £250 on 7 March, has no
-  payee. £250 to Kwik Fit the next day pays it; £245 does not. "Phone bill",
-  £30: £30.50 to "Vodafone Phone" pays it, because they share a word.
+- **B15. A plan you named yourself.** "Phone bill", £30, has no payee.
+  £30.50 to "Vodafone Phone" pays it, because they share a word. A £40 "Gym"
+  is not paid by £40 to J Smith, and "Car service", £250, is not paid by
+  £250 to Kwik Fit: the check lists those as "might be", for you to link by
+  hand (B13).
 - **B16. A one-off stops counting after 30 days.** The car service was due
   on 7 January and never seen paid. It counts until 6 February, then it is
   still shown as overdue but no longer counted.
+
+- **B17. A one-off is paid within 30 days.** "Holiday deposit", £100 on
+  1 January. £100 to "Holiday Deposit Ltd" on 1 November does not pay it.
 
 ## C. The balance line
 
@@ -202,8 +212,12 @@ counting that day's bills and not that day's pay. Never below £0.
 - **F10.** £20 to Dominos from the current account, and £20 from Mum into
   savings the next day. Nothing says they are one move: a purchase and
   income.
-- **F11.** Your £2,000 salary arrives on the day £2,000 leaves savings. The
-  salary is income, never one side of a move.
+- **F11.** Your £2,000 salary arrives on the day £2,000 leaves savings
+  marked "Current". The salary is income, never one side of a move.
+- **F12.** £20 to Dominos from the current account, and a £20 refund from
+  Zara on the card the next day: a purchase and a refund, not a card
+  repayment. A card repayment reads as one on the card ("PAYMENT
+  RECEIVED").
 - **F8.** £150 to an ISA that is not connected. Only one side is visible. The
   bank labels it a transfer: transfer.
 - **F9.** You change F1 to transfer. It stays a transfer after the next sync.

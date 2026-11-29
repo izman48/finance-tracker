@@ -15,9 +15,10 @@ Decided in this order; the first that applies wins.
 
 Two transactions of the same amount, out of one of your accounts and into
 another within two days, are a move between them only if something else
-says so: one of them is a card, the bank calls one of them a transfer, or
-one names the other account. Money in that paid a plan (your salary) is
-never one side of a move.
+says so: the bank calls one of them a transfer, or one names the other
+account. Paying a card counts too when the money arriving on the card reads
+as a repayment ("PAYMENT RECEIVED") rather than a shop's refund. Money in
+that paid a plan (your salary) is never one side of a move.
 
 A kind is decided again whenever something it depends on changes: the other
 side of a move arrives, a link to a plan is made or removed. Only a kind you
@@ -27,7 +28,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from .paid import Settled, same_payee, shares_a_word
+from .paid import Settled, _words, same_payee, shares_a_word
 from .things import (
     BILL, CARD, CARD_REPAYMENT, IN, INCOME, OUT, PURCHASE, REFUND, TRANSFER,
     Account, Id, Plan, Transaction,
@@ -35,6 +36,8 @@ from .things import (
 
 # The two sides of a move between your accounts can post a day or two apart.
 PAIR_DAYS = 2
+# Words a card shows when a repayment arrives on it.
+REPAYMENT_WORDS = frozenset({"PAYMENT", "THANK", "RECEIVED", "DIRECT", "DEBIT"})
 
 
 def own_moves(
@@ -49,7 +52,7 @@ def own_moves(
 
     def said_so(out: Transaction, into: Transaction) -> bool:
         return (
-            bool({out.account, into.account} & cards)
+            (into.account in cards and bool(set(_words(into.payee)) & REPAYMENT_WORDS))
             or out.bank_says_transfer or into.bank_says_transfer
             or shares_a_word(out.payee, names.get(into.account))
             or shares_a_word(into.payee, names.get(out.account))

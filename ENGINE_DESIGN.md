@@ -49,9 +49,10 @@ its absence.
 5. You can skip one expected payment. A skipped one does not count.
 6. A new transaction is linked to a plan when it goes the same way, is from
    the plan's payee and is between half and twice the amount (a plan with
-   only a name you typed needs the exact amount, or within £1 or 2% and a
-   shared word). It pays the latest date that is still owed; only when none
-   is owed does it pay the next date early. One transaction pays one
+   only a name you typed needs a shared word and within £1 or 2%). Money
+   out pays the latest date still owed, and only then the next date early;
+   money in pays the next date first, so pay is never expected twice. A
+   one-off can be paid up to 30 days after its date. One transaction pays one
    expected payment. You can correct a link by hand, and your correction
    stays.
 7. A transaction's kind is decided at sync, and decided again when something

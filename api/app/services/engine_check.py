@@ -21,7 +21,8 @@ from sqlalchemy.orm import Session
 
 from app.engine.line import balance_line, coming_up, next_payday, pay_cycle, safe_to_spend
 from app.engine.paid import (
-    AT_LEAST, AT_MOST, counts, expected, is_late, is_overdue, same_payee, settle, shares_a_word,
+    AT_LEAST, AT_MOST, close_amount, counts, expected, is_late, is_overdue, same_payee, settle,
+    shares_a_word,
 )
 from app.engine.things import IN
 from app.services.analytics.common import _today
@@ -31,8 +32,10 @@ from app.services.analytics.summary import get_summary
 from app.services.engine_reader import read
 
 DAYS_AHEAD = 45
-# How far back to look for transactions that look like a plan's payment.
+# How far back to look for transactions that look like a plan's payment,
+# and at most how many to list (newest first).
 LOOKALIKE_DAYS = 45
+LOOKALIKE_ROWS = 200
 PARTS = ("safe_to_spend", "next_payday", "pay_cycle_start", "line", "late")
 
 
@@ -112,8 +115,10 @@ def _plans(got, payments, today) -> list[dict]:
 
 
 def _lookalikes(got, settled, today) -> list[dict]:
-    """Recent transactions from a plan's payee, or sharing a word with a
-    plan's name, that paid nothing: each with why it was not linked."""
+    """Recent transactions that paid nothing but look like a plan's
+    payment, each with why it was not linked. For a plan with only a name
+    you typed, a payment of about its amount to a payee that shares no word
+    with the name is listed as "might be": only you can say whether it was."""
     out = []
     for tx in got.transactions:
         if tx.id in settled.plan_of or tx.date < today - timedelta(days=LOOKALIKE_DAYS):
@@ -128,11 +133,16 @@ def _lookalikes(got, settled, today) -> list[dict]:
                     else "no date of the plan was owed, or near enough"
                 )
             elif plan.payee is None and shares_a_word(tx.payee, plan.name):
-                why = "the amount is not within £1 or 2% of the plan's"
+                why = (
+                    "no date of the plan was owed, or near enough" if close_amount(tx.amount, plan.amount)
+                    else "the amount is not within £1 or 2% of the plan's"
+                )
+            elif plan.payee is None and close_amount(tx.amount, plan.amount):
+                why = "might be: about the amount, but the payee shares no word with the plan's name"
             else:
                 continue
             out.append({"date": tx.date, "payee": tx.payee, "amount": tx.amount, "plan": plan.name, "why": why})
-    return sorted(out, key=lambda row: (row["date"], row["plan"]))
+    return sorted(out, key=lambda row: (row["date"], row["plan"]), reverse=True)[:LOOKALIKE_ROWS]
 
 
 def _in_order(entries) -> list[dict]:

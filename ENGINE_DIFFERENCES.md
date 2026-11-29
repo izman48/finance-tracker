@@ -80,27 +80,34 @@ agree on this case.
 HQ found that the new engine's matching was too loose in places. These
 rules changed; each has an example and a test.
 
-- **A payment pays what is late first.** A transaction pays the plan's
-  latest date on or before it, if that one is still owed. It counts as
-  early for the next date only when nothing is owed (examples B8, B8a, B8b).
-  Before, the nearest date won, so a gym payment 16 days late paid next
-  month's and February's was counted twice.
+- **A payment out pays what is late first.** It pays the plan's latest date
+  on or before it, if that one is still owed, and counts as early for the
+  next date only when nothing is owed (examples B8, B8a, B8b). Before, the
+  nearest date won, so a gym payment 16 days late paid next month's and
+  February's was counted twice. Money in does the opposite and pays the
+  next date first (B6c), or an unlinked bonus month would make an early
+  salary pay last month and be expected again.
 - **No more than twice the amount.** A payment pays a plan only if it is
   between half and twice the expected amount, and where two plans fit, the
   closer amount wins (B11a, B11b). Before, a £400 Amazon order could pay an
   £8.99 Prime plan and become a bill.
 - **A plan with only a name you typed** (most one-offs and instalments, and
-  bills you added by hand) is paid by a payment of exactly its amount, or
-  within £1 or 2% if the payee shares a word with the name (B15). Its name
-  says nothing about who is paid, so "Car service" paid to KWIK FIT was never
-  found before. The half-amount rule needs the bank's payee. That is why
-  the £250 one-off paid as £230 now gives £490, as the old engine does.
-- **A one-off not seen paid stops counting after 30 days** (B16). It has no
-  next payment to take over, so before, it counted for ever.
+  bills you added by hand) is paid by a payee that shares a word with the
+  name, within £1 or 2% of the amount (B15). The exact amount alone is not
+  enough: £40 to a friend must not pay the gym. A payment of about the
+  amount to another payee ("Car service" paid to KWIK FIT) is listed in the
+  check as "might be", for you to link by hand. The half-amount rule needs
+  the bank's payee, which is why the £250 one-off paid as £230 gives £490,
+  as the old engine does.
+- **A one-off not seen paid stops counting after 30 days** (B16), and can
+  be paid only within those 30 days (B17). It has no next payment to take
+  over, so before, it counted for ever and could be paid months later.
 - **A move between your own accounts needs evidence:** a card, the bank
-  calling it a transfer, or one side naming the other account. Same amount
-  and two days apart is not enough, and money in that paid a plan is never
-  one side (F10, F11). Before, £20 for a pizza and £20 from Mum into
+  calling it a transfer, or one side naming the other account. A card
+  repayment also counts when the money arriving on the card reads as one
+  ("PAYMENT RECEIVED"); a shop's refund on the card does not (F12). Same
+  amount and two days apart is not enough, and money in that paid a plan is
+  never one side (F10, F11). Before, £20 for a pizza and £20 from Mum into
   savings the next day were both called transfers.
 - **The pay cycle start does not move when a late salary arrives** (E5).
 - **A transaction with no kind is refused by the totals**, not dropped (G10).
@@ -147,7 +154,8 @@ person's data. It returns:
 - for every plan, the date that matters now and the transaction that paid
   it, or that none was found, and whether it still counts;
 - recent transactions that look like a plan's payment but were not linked,
-  with the reason;
+  with the reason, newest first and at most 200; "might be" marks a payment
+  of about the amount of a plan you named yourself;
 - the new engine's Coming up. The old one is worked out in the browser, so
   compare it with the app by eye;
 - anything the reader could not carry across.

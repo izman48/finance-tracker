@@ -164,6 +164,13 @@ def test_B6a_income_a_day_behind():
     assert next_payday(payments, day(26)) == day(25, 4)
 
 
+def test_B6c_income_early_after_one_not_seen():
+    txs = [tx("feb", 4500, day(25, 2), "Employer Ltd", IN), tx("mar", 2000, day(20), "Employer Ltd", IN)]
+    payments = look([salary(day(25, 1))], txs, today=day(21))
+    assert the(payments, "salary", day(25)).paid_by == "mar"
+    assert next_payday(payments, day(21)) == day(25, 4)
+
+
 def test_B6b_income_early():
     payments = look([salary()], [tx("pay", 2000, day(20), "Employer Ltd", IN)], today=day(21))
     assert the(payments, "salary", day(25)).paid_by == "pay"
@@ -228,14 +235,20 @@ def test_B11b_the_closest_amount_wins():
 
 
 def test_B15_a_plan_you_named_yourself():
-    service = plan("car service", 250, day(7), repeat=None, payee=None)
-    exact = look([service], [tx("t", 250, day(8), "Kwik Fit")])
-    assert the(exact, "car service", day(7)).paid_by == "t"
-    near = look([service], [tx("t", 245, day(8), "Kwik Fit")])
-    assert the(near, "car service", day(7)).paid_by is None
     phone_bill = plan("phone bill", 30, day(7), repeat=None, payee=None)
     shared = look([phone_bill], [tx("t", D("30.50"), day(8), "Vodafone Phone")])
     assert the(shared, "phone bill", day(7)).paid_by == "t"
+    gym = plan("gym", 40, day(1, 2), payee=None)
+    friend = look([gym], [tx("t", 40, day(27, 2), "J Smith")], today=day(27, 2))
+    assert the(friend, "gym", day(1, 2)).paid_by is None
+    service = plan("car service", 250, day(7), repeat=None, payee=None)
+    assert the(look([service], [tx("t", 250, day(8), "Kwik Fit")]), "car service", day(7)).paid_by is None
+
+
+def test_B17_a_one_off_is_paid_within_30_days():
+    deposit = plan("holiday deposit", 100, day(1, 1), repeat=None, payee=None)
+    late = look([deposit], [tx("t", 100, day(1, 11), "Holiday Deposit Ltd")], today=day(2, 11))
+    assert the(late, "holiday deposit", day(1, 1)).paid_by is None
 
 
 def test_B16_a_one_off_stops_counting_after_30_days():
@@ -465,8 +478,16 @@ def test_F10_same_amount_is_not_enough():
 
 
 def test_F11_salary_is_never_one_side_of_a_move():
-    txs = [tx("to isa", 2000, day(25), "Savings", account="savings"), tx("pay", 2000, day(25), "Employer Ltd", IN)]
+    # The money leaving savings names the current account, so without the
+    # salary's link the two would be taken for one move.
+    txs = [tx("out", 2000, day(25), "Current", account="savings"), tx("pay", 2000, day(25), "Employer Ltd", IN)]
     assert kinds(txs, [salary()])["pay"] == INCOME
+    assert kinds(txs)["pay"] == TRANSFER
+
+
+def test_F12_a_refund_on_the_card_is_not_a_repayment():
+    txs = [tx("pizza", 20, day(9), "Dominos"), tx("back", 20, day(10), "Zara", IN, "card")]
+    assert kinds(txs) == {"pizza": PURCHASE, "back": REFUND}
 
 
 def test_F8_transfer_to_somewhere_not_connected():

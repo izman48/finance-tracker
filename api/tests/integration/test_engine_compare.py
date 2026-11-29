@@ -531,6 +531,34 @@ def test_instalments_for_a_purchase_long_ago_still_know_the_card(client, db_sess
     assert sofa.card is not None
 
 
+def test_the_check_shows_nothing_of_anyone_else(client, db_session, monkeypatch):
+    """Another person's bills, planned payments, Claude's changes to them and
+    an old instalment purchase stay out of your check."""
+    theirs = Case(
+        "Someone else's data",
+        (P("Secret Salary", 2000, day(25), IN, salary=True), P("Secret Rent", 600, day(1, 4)),
+         P("Secret Garage", 250, day(18), every=None),
+         P("Secret Sofa", 300, day(15), times=3, total=900, replaces="secret buy")),
+        (T("secret buy", 900, date(2025, 12, 2), "Secret Shop", account="card"),
+         T("secret pay", 600, day(1), "Secret Rent")),
+        card=Card(1300),
+    )
+    other, _ = store(theirs, client, db_session, monkeypatch)
+
+    def claude_changes():
+        rule = next(r for r in db_session.query(CommitmentRule).filter_by(user_id=other.user.id)
+                    if r.label == "Secret Rent")
+        _claude_wrote(db_session, other, "commitment", "update_commitment", rule.id,
+                      [{"field": "amount", "before": "600", "after": "500"}])
+
+    other.as_user(claude_changes)
+    me, _ = store(CASES["plain"], client, db_session, monkeypatch)
+    res = client.get(f"{API}/analytics/engine-check", headers=_bearer(me.web))
+    assert res.status_code == 200, res.text
+    assert "Secret" not in res.text
+    assert res.json()["left_out"] == []
+
+
 def test_the_check_is_for_the_web_session_only(client, db_session, monkeypatch):
     w, _ = store(CASES["plain"], client, db_session, monkeypatch)
     assert client.get(f"{API}/analytics/engine-check").status_code == 401

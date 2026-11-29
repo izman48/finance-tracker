@@ -1,8 +1,11 @@
 """Which expected payments have been paid, and by which transaction.
 
-A transaction pays a plan's latest date on or before it, if that one is
-still owed. Only when nothing is owed does it pay the next date, early, by up
-to half the gap between payments. One transaction pays one expected payment.
+Money out pays the plan's latest date on or before it, if that one is still
+owed, and only otherwise the next date, early. Money in does the opposite:
+it pays the next date if it is early enough, and only otherwise a date that
+has passed. Both lean the cautious way: a bill is never marked paid too
+soon, and pay is never expected twice. A one-off can be paid only up to 30
+days after its date. One transaction pays one expected payment.
 """
 from __future__ import annotations
 
@@ -25,8 +28,8 @@ ONE_OFF_EARLY_DAYS = 7
 ONE_OFF_OVERDUE_DAYS = 30
 # A payment pays a plan only if it is between half and twice the amount.
 AT_LEAST, AT_MOST = Decimal("0.5"), Decimal(2)
-# A plan with only a name you typed is paid by the exact amount, or by an
-# amount this close if the payee shares a word with the name.
+# A plan with only a name you typed is paid by an amount this close, from a
+# payee that shares a word with the name.
 CLOSE_POUNDS, CLOSE_SHARE = Decimal(1), Decimal("0.02")
 # Words that say nothing about who was paid.
 EMPTY_WORDS = frozenset({
@@ -78,26 +81,30 @@ def could_pay(tx: Transaction, plan: Plan) -> bool:
     """Whether an unlinked transaction looks like a payment of this plan.
 
     Same way, and either the bank's payee and between half and twice the
-    amount, or, for a plan with only a name you typed, the exact amount (or
-    within £1 or 2% if the payee shares a word with the name).
+    amount, or, for a plan with only a name you typed, a payee that shares a
+    word with the name and an amount within £1 or 2%. The exact amount alone
+    is not enough: round amounts are paid to all sorts of people.
     """
     if plan.id in tx.not_plans or tx.direction != plan.direction:
         return False
     if plan.payee is None:
-        close = max(CLOSE_POUNDS, plan.amount * CLOSE_SHARE)
-        return tx.amount == plan.amount or (
-            shares_a_word(tx.payee, plan.name) and abs(tx.amount - plan.amount) <= close
-        )
+        return shares_a_word(tx.payee, plan.name) and close_amount(tx.amount, plan.amount)
     return same_payee(tx.payee, plan.payee) and plan.amount * AT_LEAST <= tx.amount <= plan.amount * AT_MOST
+
+
+def close_amount(paid: Decimal, expected: Decimal) -> bool:
+    return abs(paid - expected) <= max(CLOSE_POUNDS, expected * CLOSE_SHARE)
 
 
 def date_it_pays(plan: Plan, tx: Transaction, settled: Settled, any_date: bool = False) -> date | None:
     """The expected date this transaction pays, or None if there is none.
 
-    The latest date on or before the transaction, if it is still owed: a
-    payment that is late pays what is late. Otherwise the next date, if the
-    transaction is early enough for it. `any_date` is for a link you made
-    by hand, which pays the nearest date still owed, whatever it is.
+    For money out, the latest date on or before the transaction if it is
+    still owed (a late payment pays what is late), else the next date if
+    the transaction is early enough for it. For money in, the next date
+    first, then the latest one passed. A one-off's date must be no more than
+    30 days before the transaction. `any_date` is for a link you made by
+    hand, which pays the nearest date still owed, whatever it is.
     """
     reach = HAND_LINK_DAYS if any_date else early_days(plan)
     dates = expected_dates(plan, tx.date + timedelta(days=reach))
@@ -105,9 +112,11 @@ def date_it_pays(plan: Plan, tx: Transaction, settled: Settled, any_date: bool =
     if any_date:
         return min(free, key=lambda d: (abs((d - tx.date).days), d), default=None)
     due = [d for d in dates if d <= tx.date]
-    if due and due[-1] in free:
-        return due[-1]
-    return next((d for d in free if d > tx.date), None)
+    late = due[-1] if due and due[-1] in free else None
+    if late is not None and plan.repeat is None and late < tx.date - timedelta(days=ONE_OFF_OVERDUE_DAYS):
+        late = None
+    early = next((d for d in free if d > tx.date), None)
+    return (early or late) if plan.direction == IN else (late or early)
 
 
 def settle(plans: list[Plan], transactions: list[Transaction]) -> Settled:

@@ -61,7 +61,10 @@ class Plan:
 
     id: Id
     name: str
-    payee: str  # the name the bank shows, used to recognise its payments
+    # The name the bank shows, used to recognise its payments. None when the
+    # plan only has a name you typed ("Car service"), which says nothing
+    # about who will be paid.
+    payee: str | None
     direction: str
     amount: Decimal  # each payment
     account: Id | None
@@ -111,3 +114,4 @@ class ExpectedPayment:
     paid_by: Id | None = None  # the transaction that paid it
     skipped: bool = False
     is_salary: bool = False
+    once: bool = False  # from a plan that happens only once

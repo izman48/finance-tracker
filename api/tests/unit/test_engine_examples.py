@@ -3,11 +3,10 @@
 Each test has the letter and number of its example. Section I (Claude's
 suggestions) has no tests here: the engine only ever sees accepted data.
 """
-from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal as D
 
-from app.engine.kinds import decide_kinds
+from app.engine.kinds import decide_kinds, decided
 from app.engine.line import Warning, balance_line, next_payday, pay_cycle, safe_to_spend, warnings
 from app.engine.paid import counts, expected, is_late, is_overdue, settle
 from app.engine.plans import amount_on, expected_dates
@@ -15,7 +14,7 @@ from app.engine.things import (
     BILL, CARD, CARD_REPAYMENT, CURRENT, IN, INCOME, MONTHLY, OUT, PURCHASE, REFUND, SAVINGS, TRANSFER, WEEKLY,
     Account, CardRepayment, Plan, Transaction,
 )
-from app.engine.totals import budget, money_out_of_bank, net_worth, spending
+from app.engine.totals import NoKind, budget, money_out_of_bank, net_worth, spending
 
 
 def day(d: int, month: int = 3) -> date:
@@ -33,8 +32,9 @@ def card(owes, amount=None) -> Account:
     return Account("card", "Card", CARD, D(owes), repayment=CardRepayment(20, "current", amount and D(amount)))
 
 
-def plan(id, amount, first, direction=OUT, repeat=MONTHLY, payee=None, account="current", **more) -> Plan:
-    return Plan(id, id.title(), payee or f"{id} co", direction, D(amount), account, first, repeat, **more)
+def plan(id, amount, first, direction=OUT, repeat=MONTHLY, payee="", account="current", **more) -> Plan:
+    """payee None: a plan with only a name you typed."""
+    return Plan(id, id.title(), f"{id} co" if payee == "" else payee, direction, D(amount), account, first, repeat, **more)
 
 
 def salary(first=day(25)) -> Plan:
@@ -180,10 +180,22 @@ def test_B8_one_transaction_one_payment():
     weekly = plan("weekly", 10, day(3), repeat=WEEKLY)
     txs = [tx("t", 10, day(9), "Weekly Co")]
     on_the_9th = look([weekly], txs, today=day(9))
-    assert the(on_the_9th, "weekly", day(10)).paid_by == "t"  # the nearest date
-    assert counts(the(on_the_9th, "weekly", day(3)), day(9))  # the missed one is still owed
-    on_the_10th = look([weekly], txs, today=day(10))
-    assert [p for p in on_the_10th if p.date <= day(10) and counts(p, day(10))] == []
+    assert the(on_the_9th, "weekly", day(3)).paid_by == "t"  # the missed one, paid late
+    assert counts(the(on_the_9th, "weekly", day(10)), day(9))  # the 10th is still to come
+
+
+def test_B8a_late_more_than_half_a_month():
+    gym = plan("gym", 40, day(1, 2))
+    txs = [tx("feb", 40, day(17, 2), "Gym Co")]
+    payments = look([gym], txs, today=day(20, 2))
+    assert the(payments, "gym", day(1, 2)).paid_by == "feb"
+    assert the(payments, "gym", day(1)).paid_by is None and counts(the(payments, "gym", day(1)), day(20, 2))
+
+
+def test_B8b_early_only_when_nothing_is_owed():
+    txs = [tx("feb", 30, day(15, 2), "Phone Co"), tx("mar", 30, day(10), "Phone Co")]
+    assert the(look([phone(first=day(15, 2))], txs), "phone", day(15)).paid_by == "mar"
+    assert the(look([phone(first=day(15, 2))], txs[1:]), "phone", day(15, 2)).paid_by == "mar"
 
 
 def test_B9_different_payee():
@@ -200,6 +212,38 @@ def test_B11_not_close_enough():
     payments = look([plan("rent", 600, day(10), payee="Landlord")], [tx("t", 20, day(10), "Landlord")])
     p = the(payments, "rent", day(10))
     assert p.paid_by is None and counts(p, TODAY) and p.amount == D(600)
+
+
+def test_B11a_too_much():
+    prime = plan("prime", D("8.99"), day(14), payee="Amazon")
+    payments = look([prime], [tx("order", 400, day(8), "Amazon")])
+    assert the(payments, "prime", day(14)).paid_by is None
+
+
+def test_B11b_the_closest_amount_wins():
+    prime = plan("prime", D("8.99"), day(14), payee="Amazon")
+    music = plan("music", D("10.99"), day(14), payee="Amazon")
+    payments = look([prime, music], [tx("t", D("10.99"), day(14), "Amazon")], today=day(14))
+    assert the(payments, "music", day(14)).paid_by == "t" and the(payments, "prime", day(14)).paid_by is None
+
+
+def test_B15_a_plan_you_named_yourself():
+    service = plan("car service", 250, day(7), repeat=None, payee=None)
+    exact = look([service], [tx("t", 250, day(8), "Kwik Fit")])
+    assert the(exact, "car service", day(7)).paid_by == "t"
+    near = look([service], [tx("t", 245, day(8), "Kwik Fit")])
+    assert the(near, "car service", day(7)).paid_by is None
+    phone_bill = plan("phone bill", 30, day(7), repeat=None, payee=None)
+    shared = look([phone_bill], [tx("t", D("30.50"), day(8), "Vodafone Phone")])
+    assert the(shared, "phone bill", day(7)).paid_by == "t"
+
+
+def test_B16_a_one_off_stops_counting_after_30_days():
+    service = plan("car service", 250, day(7, 1), repeat=None, payee=None)
+    p = the(look([service], today=day(6, 2)), "car service", day(7, 1))
+    assert counts(p, day(6, 2))
+    p = the(look([service]), "car service", day(7, 1))
+    assert is_overdue(p, TODAY) and not counts(p, TODAY)
 
 
 def test_B12_corrected_by_hand():
@@ -353,6 +397,11 @@ def test_E2_cycle_end():
     assert end == day(24, 4)
 
 
+def test_E5_late_salary_then_arrives():
+    txs = [tx("feb", 2000, day(25, 2), "Employer Ltd", IN), tx("mar", 2000, day(30), "Employer Ltd", IN)]
+    assert cycle([salary(day(25, 2))], txs, day(31))[0] == day(25)
+
+
 def test_E3_two_incomes():
     other = plan("other", 300, day(12), IN)
     assert next_payday(look([salary(), other]), TODAY) == day(25)
@@ -406,6 +455,20 @@ def test_F7_refund():
     assert kinds(txs)["back"] == REFUND
 
 
+def test_F7a_money_in_on_a_card():
+    assert kinds([tx("t", 15, day(9), "Airline", IN, "card")])["t"] == REFUND
+
+
+def test_F10_same_amount_is_not_enough():
+    txs = [tx("pizza", 20, day(9), "Dominos"), tx("mum", 20, day(10), "Mum", IN, "savings")]
+    assert kinds(txs) == {"pizza": PURCHASE, "mum": INCOME}
+
+
+def test_F11_salary_is_never_one_side_of_a_move():
+    txs = [tx("to isa", 2000, day(25), "Savings", account="savings"), tx("pay", 2000, day(25), "Employer Ltd", IN)]
+    assert kinds(txs, [salary()])["pay"] == INCOME
+
+
 def test_F8_transfer_to_somewhere_not_connected():
     assert kinds([tx("t", 150, day(10), "ISA Provider", bank_says_transfer=True)]) == {"t": TRANSFER}
 
@@ -432,8 +495,7 @@ def this_cycle(groceries=50):
         tx("card out", 400, day(6), "Card Co"),
         tx("card in", 400, day(6), "Payment received", IN, "card"),
     ]
-    decided = kinds(txs, [RENT])
-    return [replace(t, kind=decided[t.id]) for t in txs]
+    return decided(txs, ACCOUNTS, [RENT], settle([RENT], txs))
 
 
 def test_G1_spending():
@@ -471,9 +533,15 @@ def sofa_month():
         tx("sofa", 900, day(2), "Sofa Shop", account="card", category="Home"),
         tx("first payment", 300, day(5), "Sofa Finance"),
     ]
-    settled = settle([SOFA], txs)
-    decided = decide_kinds(txs, ACCOUNTS, [SOFA], settled)
-    return [replace(t, kind=decided[t.id], plan=settled.plan_of.get(t.id)) for t in txs]
+    return decided(txs, ACCOUNTS, [SOFA], settle([SOFA], txs))
+
+
+def test_G10_a_transaction_without_a_kind_is_refused():
+    try:
+        spending([tx("t", 3, day(2), "Cafe")], [], *CYCLE)
+    except NoKind:
+        return
+    raise AssertionError("a transaction with no kind was counted or dropped")
 
 
 def test_G7_spending_shows_the_payments():

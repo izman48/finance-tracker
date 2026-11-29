@@ -113,16 +113,16 @@ def coming_up(expected: list[ExpectedPayment], today: date, limit: int = 4) -> l
 def pay_cycle(plans: list[Plan], settled: Settled, expected: list[ExpectedPayment], today: date) -> tuple[date, date] | None:
     """From the day you were last paid to the day before you are next paid.
 
-    The start is the day the salary actually arrived, not the day it was
-    expected. A salary that is late starts a new cycle on the day it was
-    expected, so a cycle never runs on for a second month. None if there is
-    no salary plan or it has never been due.
+    The start is the day the salary arrived, if it came early; otherwise the
+    day it was expected. So a salary that is late starts the cycle on its
+    expected date, and the start does not move when it finally arrives. None
+    if there is no salary plan or it has never been due.
     """
     salary = {p.id for p in plans if p.is_salary}
-    arrived = [day for (plan, _), day in settled.paid_on.items() if plan in salary and day <= today]
-    arrived += [p.date for p in expected if p.is_salary and is_late(p, today)]
-    if arrived:
-        start = max(arrived)
+    starts = [min(when, day) for (plan, when), day in settled.paid_on.items() if plan in salary and day <= today]
+    starts += [p.date for p in expected if p.is_salary and is_late(p, today)]
+    if starts:
+        start = max(starts)
     else:
         due = [p.date for p in expected if p.is_salary and p.date <= today]
         if not due:

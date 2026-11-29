@@ -47,12 +47,17 @@ its absence.
 4. Not paid, date has passed, money in: it is **late**. It is shown and not
    counted, because the money has not arrived.
 5. You can skip one expected payment. A skipped one does not count.
-6. A new transaction is linked to a plan when it has the same payee, goes the
-   same way, and lands near an expected date for about the expected amount.
-   One transaction pays one expected payment. You can correct a link by hand,
-   and your correction stays.
-7. A transaction's kind is decided once, when it arrives. You can change it,
-   and your choice stays.
+6. A new transaction is linked to a plan when it goes the same way, is from
+   the plan's payee and is between half and twice the amount (a plan with
+   only a name you typed needs the exact amount, or within £1 or 2% and a
+   shared word). It pays the latest date that is still owed; only when none
+   is owed does it pay the next date early. One transaction pays one
+   expected payment. You can correct a link by hand, and your correction
+   stays.
+7. A transaction's kind is decided at sync, and decided again when something
+   it depends on changes (the other side of a move arrives, a link is made
+   or removed). Until then it has no kind, and no total counts it. You can
+   change it, and your choice stays.
 
 ## Every number on the screen
 
@@ -165,6 +170,9 @@ proposed answers to 3 and 4 stand.
    plan's next payment is due, so a cancelled subscription cannot count for
    ever.
 
+Added after the HQ review: a one-off not seen paid counts for 30 days, then
+stops counting (it has no next payment to take over from it).
+
 ## How to build it
 
 Write the centre new, small, and beside the old engine. Do not port.
@@ -182,7 +190,15 @@ Write the centre new, small, and beside the old engine. Do not port.
    not been run on real data yet.
 4. **Move one screen at a time** to the new numbers, starting with Coming up
    and the chart, then safe to spend. The browser stops doing date and money
-   maths.
+   maths. Before the first screen moves (from the HQ review):
+   - run the check on real data and write down the reason for every
+     difference, using its per-plan report;
+   - let the app ask you to accept every change Claude makes, not only the
+     ones that make figures look better;
+   - move Claude's own tools (forecast, summary, plans) at the same time, so
+     Claude and the screen give the same numbers;
+   - move Home and Cashflow together, and demo mode with them;
+   - tell the other beta users what will change.
 5. **Move the data**: one plans table; link and kind stored on the
    transaction, set at sync. Old tables are copied across at next sign-in.
 6. **Delete the old engine** when the last screen has moved.

@@ -2,14 +2,17 @@
 
 Step 3 of `ENGINE_DESIGN.md`. 34 situations were given to both engines: the
 old one through the routes the screens use, the new one (`api/app/engine`)
-directly. They agree on 15 and differ on 19.
+directly. They agree on 16 and differ on 18.
+
+Updated after the HQ review of PR 310 (2026-11-29); what changed is under
+"Changed after review".
 
 Every case is in `api/tests/integration/test_engine_compare.py`. That test
 fails if a difference appears that is not listed here, or if a listed one
 goes away. To see both answers for every case:
 
 ```bash
-cd api && SHOW=1 PYTHONPATH=. .venv/bin/python -m pytest tests/integration/test_engine_compare.py -q
+cd api && SHOW=1 .venv/bin/pytest tests/integration/test_engine_compare.py -q
 ```
 
 Unless a case says otherwise: today is 10 March, one current account holds
@@ -25,7 +28,7 @@ No decision is needed for these. The new answer is the correct one.
 | A £50 bill is due today, not yet taken | Safe to spend takes it off. The chart does not show it | Both take it off |
 | A £50 bill due today was taken today (balance £950) | Safe to spend £870: the bill is counted a second time | £920 |
 | The phone, due on the 15th, was taken today (balance £970) | £940, and the chart still shows it on the 15th | £970, not on the chart |
-| A weekly £10 was missed on the 3rd and paid on the 9th | £960: the payment for the 10th is counted again | £970 |
+| A weekly £10 was missed on the 3rd and paid on the 9th | Safe to spend £960, but the chart leaves out the £10 due today | £960, and the chart shows it today |
 | A £50 bill was due yesterday and has not been taken | £970: the bill has vanished until next month | £920: it still counts, as due today |
 | Salary due on the 25th arrived on the 20th; today is the 21st | Still expects £2,000 on the 25th. Safe to spend £2,970, ignoring rent on 1 April. Pay cycle started 25 February | Next payday 25 April. Safe to spend £2,340. Pay cycle started 20 March |
 | Salary arrived a day early, on the 24th | The same mistake: a second salary on the 25th | Next payday 25 April; cycle started on the 24th |
@@ -38,7 +41,7 @@ The first five are one cause. The old engine has a bill's next date and
 nothing that says whether it has been paid. The salary rows are the same
 cause, for money in.
 
-## Where the rule was changed on purpose (7)
+## Where the rule was changed on purpose (6)
 
 These follow from decisions already made. They are listed so the size of
 each change is visible.
@@ -48,7 +51,6 @@ each change is visible.
 | £300 comes in on the 12th, £1,100 goes out on the 14th | Safe to spend £0 | £200 | 1: income before payday counts |
 | A regular £300 arrives on the 12th, phone £30 on the 15th | £970 | £1,000 | 1 |
 | Rent of £600 was due yesterday; £20 went to the landlord | £950: rent is gone | £350: rent still counts | 3: at least half the amount, and overdue bills count |
-| A one-off £250 was paid as £230 | £490: counted again, because £230 is not within 2% | £740: paid | 3 |
 | The gym, due 1 February and 1 March, was never taken | £970 | £930: March's counts, February's is dropped | 4: overdue for one round |
 | The card owes £1,300, of which £900 is a sofa in three instalments | Card repayment £1,300 and the instalments too. Safe to spend £0, with a warning | Card repayment £400, plus the instalments. Safe to spend £300 | Instalments replace the purchase |
 | The same sofa after its first payment (card owes £600) | Card repayment £600 and two more instalments: £1,200 for £600 owed | No card repayment; two instalments | Instalments replace the purchase |
@@ -73,11 +75,47 @@ give a budget two months to cover. It now starts the cycle on the day the
 salary was expected, once the salary is late (example E4). The two engines
 agree on this case.
 
-## Where they agree (15)
+## Changed after review
+
+HQ found that the new engine's matching was too loose in places. These
+rules changed; each has an example and a test.
+
+- **A payment pays what is late first.** A transaction pays the plan's
+  latest date on or before it, if that one is still owed. It counts as
+  early for the next date only when nothing is owed (examples B8, B8a, B8b).
+  Before, the nearest date won, so a gym payment 16 days late paid next
+  month's and February's was counted twice.
+- **No more than twice the amount.** A payment pays a plan only if it is
+  between half and twice the expected amount, and where two plans fit, the
+  closer amount wins (B11a, B11b). Before, a £400 Amazon order could pay an
+  £8.99 Prime plan and become a bill.
+- **A plan with only a name you typed** (most one-offs and instalments, and
+  bills you added by hand) is paid by a payment of exactly its amount, or
+  within £1 or 2% if the payee shares a word with the name (B15). Its name
+  says nothing about who is paid, so "Car service" paid to KWIK FIT was never
+  found before. The half-amount rule needs the bank's payee. That is why
+  the £250 one-off paid as £230 now gives £490, as the old engine does.
+- **A one-off not seen paid stops counting after 30 days** (B16). It has no
+  next payment to take over, so before, it counted for ever.
+- **A move between your own accounts needs evidence:** a card, the bank
+  calling it a transfer, or one side naming the other account. Same amount
+  and two days apart is not enough, and money in that paid a plan is never
+  one side (F10, F11). Before, £20 for a pizza and £20 from Mum into
+  savings the next day were both called transfers.
+- **The pay cycle start does not move when a late salary arrives** (E5).
+- **A transaction with no kind is refused by the totals**, not dropped (G10).
+- **Claude's changes you have not accepted are not seen.** A bill Claude
+  changed is read as it was before; a payment Claude added is left out; a
+  payment Claude removed still counts. Each is listed in the check's
+  `left_out`. The app cannot yet ask you to accept every Claude change, only
+  the ones that make figures look better, so this must be added before a
+  screen moves.
+
+## Where they agree (16)
 
 Only the phone before payday. A bill paid two days late. Rent due on payday.
 A bill before the income that would cover it (both say £0 and warn). Salary
-four days late. No
+four days late. A one-off paid less than its amount. No
 salary plan. A one-off still to come. A one-off paid in full. Instalments
 that divide evenly. A card paid in full, paid a fixed amount, and owing
 nothing. A bill from a second account that cannot cover it (both warn).
@@ -91,7 +129,7 @@ Net worth is the same in all 34.
 - **Finding plans in your history.** The old engine suggests bills from past
   transactions. The new centre does not do this yet.
 - **Budgets and the long-term projection.** Not built into a comparison.
-- **Changes made by Claude.** The new engine only sees accepted data.
+- **Changes made by Claude.** Tested on their own, not in the 34 cases.
 - **Refunds and split payments.** Still open in `ENGINE_EXAMPLES.md`.
 - **Your own accounts.** The cases here are written ones. See below.
 
@@ -102,10 +140,25 @@ into the new engine's accounts, plans and transactions. It is tested by
 storing each of the 34 cases and reading it back: the answers are the same.
 
 `GET /api/v1/analytics/engine-check` runs both engines on the signed-in
-person's data and returns both answers, the parts that differ, and anything
-the reader could not carry across. It only reads, and only works from the
-web session. To use it, sign in to the app, open the browser console and
-run:
+person's data. It returns:
+
+- both answers (safe to spend, payday, pay cycle start, the line, late
+  income) and the parts that differ;
+- for every plan, the date that matters now and the transaction that paid
+  it, or that none was found, and whether it still counts;
+- recent transactions that look like a plan's payment but were not linked,
+  with the reason;
+- the new engine's Coming up. The old one is worked out in the browser, so
+  compare it with the app by eye;
+- anything the reader could not carry across.
+
+It changes no money data (working out which bill is a card's repayment can
+save a link between the two, as the summary does), and only works from the
+web session. It returns your payee names and amounts.
+
+**For the owner only.** To use it, sign in to the app, open the browser
+console and run the line below. Never paste a console command someone else
+sends you: this one reads your sign-in token.
 
 ```js
 fetch('/api/v1/analytics/engine-check', {headers: {Authorization: 'Bearer ' + localStorage.getItem('token')}}).then(r => r.json()).then(console.log)

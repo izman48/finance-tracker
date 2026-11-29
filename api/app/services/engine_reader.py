@@ -3,7 +3,12 @@
 The data is still stored the old way: bills and income as rows with a "next
 date", one-offs and instalments in a second table, and how a card is repaid
 as settings on the card. This turns all of it into accounts, plans and
-transactions. It only reads; nothing is changed.
+transactions. It changes no money data. (Working out which bill is a card's
+repayment can save a link between the two, as the summary does.)
+
+The engine only sees what you have accepted. A change Claude made that you
+have not accepted is read as it was before Claude, and a planned payment
+Claude added is left out until you accept it.
 
 Some things the old tables hold cannot be carried across yet. Each one is
 listed in `left_out`, in plain words, so a comparison can say what it did
@@ -20,19 +25,24 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
+from types import SimpleNamespace
 
 from sqlalchemy.orm import Session
 
 from app.engine import things
 from app.engine.plans import add_months
 from app.models import (
-    Account, AccountRole, CommitmentRule, CommitmentStatus, PlannedItem, Transaction,
+    Account, AccountRole, AuditEntry, CommitmentRule, CommitmentStatus, PlannedItem, Transaction,
 )
+from app.models.audit import AUDIT_KIND_WRITE
 from app.services.analytics.commitments import _normalise_merchant
 from app.services.analytics.common import _d, _load, resolve_roles
 from app.services.analytics.planned import installment_amount
 from app.services.analytics.repayments import card_repayment_rule_ids
 from app.services.balance_sign import credit_owed
+from app.services.claude_keep import (
+    applied_dismissals, before_claude, before_claude_label, claude_rows, held_removed_planned,
+)
 
 # How far back to read transactions: enough to see the last payment of
 # anything that repeats up to once a year.
@@ -68,11 +78,7 @@ def read(db: Session, user, today: date) -> Read:
     for acc in kept.values():
         out.accounts.append(_account(acc, roles[acc.id], settings.get(acc.id), out.left_out))
 
-    rules = (
-        db.query(CommitmentRule)
-        .filter(CommitmentRule.user_id == user.id, CommitmentRule.status == CommitmentStatus.CONFIRMED.value)
-        .all()
-    )
+    rules = _accepted_rules(db, user, out.left_out)
     # A bill that is really a card's repayment is the same money as the
     # repayment worked out from the card, so only the card's is kept.
     card_bills = card_repayment_rule_ids(db, user, rules, today)
@@ -93,13 +99,68 @@ def read(db: Session, user, today: date) -> Read:
         )
         .all()
     )
-    account_of = {t.id: t.account_id for t in transactions}
-    for item in db.query(PlannedItem).filter(PlannedItem.user_id == user.id, PlannedItem.active.is_(True)).all():
-        card = account_of.get(item.source_transaction_id)
-        out.plans.append(_plan_from_item(item, card if card in cards else None, out.left_out))
+    for item in _accepted_items(db, user, out.left_out):
+        out.plans.append(_plan_from_item(item, _card_of(db, user, item, cards), out.left_out))
 
     out.transactions = [_transaction(t) for t in transactions if t.account_id in kept]
     return out
+
+
+def _accepted_rules(db: Session, user, left_out: list[str]) -> list:
+    """Bills and income as you accepted them. Where Claude changed one and
+    you have not accepted the change, it is read as it was before."""
+    rules = db.query(CommitmentRule).filter(CommitmentRule.user_id == user.id).all()
+    claude = claude_rows(db, user.id, [r.id for r in rules])
+    applied = applied_dismissals(db, user.id) if claude else frozenset()
+    out = []
+    for rule in rules:
+        view = rule
+        if rule.id in claude:
+            before = before_claude(rule, claude[rule.id], applied)
+            label = before_claude_label(rule, claude[rule.id])
+            if label != rule.label or any(getattr(rule, f) != v for f, v in vars(before).items()):
+                fields = {f: getattr(rule, f) for f in ("id", "direction", "match_key", "account_id", "is_payday",
+                                                        "created_at", "skipped_through")}
+                view = SimpleNamespace(**fields, **vars(before), label=label)
+                left_out.append(f"{label}: Claude's change to it, until you accept it")
+        if view.status == CommitmentStatus.CONFIRMED.value:
+            out.append(view)
+    return out
+
+
+def _accepted_items(db: Session, user, left_out: list[str]) -> list[PlannedItem]:
+    """One-offs, instalments and other planned payments, as you accepted
+    them: one Claude added is left out until you accept it, and one Claude
+    removed still counts until you accept that."""
+    items = db.query(PlannedItem).filter(PlannedItem.user_id == user.id, PlannedItem.active.is_(True)).all()
+    added_by_claude = {
+        row.target_id
+        for row in db.query(AuditEntry).filter(
+            AuditEntry.user_id == user.id, AuditEntry.kind == AUDIT_KIND_WRITE,
+            AuditEntry.target_kind == "planned_event", AuditEntry.tool == "add_planned_event",
+            AuditEntry.client_id.is_not(None), AuditEntry.undone_at.is_(None), AuditEntry.kept_at.is_(None),
+        )
+    }
+    out = []
+    for item in items:
+        if item.id in added_by_claude:
+            left_out.append(f"{item.name}: added by Claude, until you accept it")
+        else:
+            out.append(item)
+    return out + held_removed_planned(db, user.id)
+
+
+def _card_of(db: Session, user, item: PlannedItem, cards: set):
+    """The card a purchase in instalments was made on, however long ago."""
+    if item.source_transaction_id is None:
+        return None
+    account = (
+        db.query(Transaction.account_id)
+        .join(Account)
+        .filter(Account.user_id == user.id, Transaction.id == item.source_transaction_id)
+        .scalar()
+    )
+    return account if account in cards else None
 
 
 def _account(acc: Account, role: AccountRole, setting, left_out: list[str]) -> things.Account:
@@ -149,7 +210,7 @@ def _direction(old: str) -> str:
     return things.IN if old == "income" else things.OUT
 
 
-def _plan_from_rule(rule: CommitmentRule, no_salary_marked: bool) -> things.Plan:
+def _plan_from_rule(rule, no_salary_marked: bool) -> things.Plan:
     repeat = _repeat(rule.cadence, rule.interval_days, rule.interval_months)
     first, earlier = rule.next_date, _earlier_dates(rule, repeat)
     if earlier:
@@ -158,17 +219,18 @@ def _plan_from_rule(rule: CommitmentRule, no_salary_marked: bool) -> things.Plan
         d for d in earlier + [rule.next_date] if rule.skipped_through is not None and d <= rule.skipped_through
     )
     income = rule.direction == "income"
-    # The stored key is "expense:netflix"; the payee is the part after it.
-    payee = rule.match_key.split(":", 1)[-1] if rule.match_key else rule.label
+    # A bill found in your history has the bank's payee in its key
+    # ("expense:netflix"). One you added by hand has only the name you typed.
+    payee = _normalise_merchant(rule.match_key.split(":", 1)[-1]) if rule.match_key else None
     return things.Plan(
-        id=rule.id, name=rule.label, payee=_normalise_merchant(payee), direction=_direction(rule.direction),
+        id=rule.id, name=rule.label, payee=payee, direction=_direction(rule.direction),
         amount=_d(rule.amount), account=rule.account_id, first_date=first, repeat=repeat,
         # With no income marked as the salary, every income sets payday.
         is_salary=income and (rule.is_payday or no_salary_marked), skipped=skipped,
     )
 
 
-def _earlier_dates(rule: CommitmentRule, repeat: things.Repeat) -> list[date]:
+def _earlier_dates(rule, repeat: things.Repeat) -> list[date]:
     """The plan's dates before its stored next date, newest first, back to
     the day the plan was made. The old row keeps only the next date, so the
     earlier ones are counted back from it."""
@@ -187,7 +249,8 @@ def _earlier_dates(rule: CommitmentRule, repeat: things.Repeat) -> list[date]:
 
 def _plan_from_item(item: PlannedItem, card, left_out: list[str]) -> things.Plan:
     common = dict(
-        id=item.id, name=item.name, payee=_normalise_merchant(item.name), direction=_direction(item.direction),
+        # Only a name you typed: it says nothing about who will be paid.
+        id=item.id, name=item.name, payee=None, direction=_direction(item.direction),
         account=item.account_id, first_date=item.start_date,
     )
     if item.kind == "one_off":

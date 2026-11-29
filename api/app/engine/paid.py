@@ -1,8 +1,8 @@
 """Which expected payments have been paid, and by which transaction.
 
-A transaction pays the expected payment nearest its date. It may arrive
-early, by up to half the gap between payments, or late, until the plan's
-next payment falls due. One transaction pays one expected payment.
+A transaction pays a plan's latest date on or before it, if that one is
+still owed. Only when nothing is owed does it pay the next date, early, by up
+to half the gap between payments. One transaction pays one expected payment.
 """
 from __future__ import annotations
 
@@ -19,6 +19,20 @@ from .things import (
 
 # A one-off has no gap between payments, so it gets a fixed number of days.
 ONE_OFF_EARLY_DAYS = 7
+# A one-off not seen paid stops counting this long after its date. It has no
+# next payment to take over from it, so without a limit it would count for
+# ever, even after it was paid in a way we could not recognise.
+ONE_OFF_OVERDUE_DAYS = 30
+# A payment pays a plan only if it is between half and twice the amount.
+AT_LEAST, AT_MOST = Decimal("0.5"), Decimal(2)
+# A plan with only a name you typed is paid by the exact amount, or by an
+# amount this close if the payee shares a word with the name.
+CLOSE_POUNDS, CLOSE_SHARE = Decimal(1), Decimal("0.02")
+# Words that say nothing about who was paid.
+EMPTY_WORDS = frozenset({
+    "THE", "AND", "FOR", "LTD", "LIMITED", "PLC", "COM", "WWW", "PAYMENT", "PAID", "BILL", "DIRECT", "DEBIT",
+    "STANDING", "ORDER", "REF", "CARD", "TRANSFER", "BANK",
+})
 # A hand-made link may be for any date; look this far ahead for one.
 HAND_LINK_DAYS = 366
 
@@ -40,43 +54,60 @@ def early_days(plan: Plan) -> int:
     return gap // 2
 
 
-def same_payee(a: str, b: str) -> bool:
-    """The same name once reference numbers and dates are left out.
+def _words(text: str | None) -> list[str]:
+    """The words of a name, leaving out references: banks add a different
+    one to each payment ("LOAN PAYMENT 4471"), so any word with three or
+    more digits in a row is ignored."""
+    return [w for w in re.findall(r"[A-Z0-9]+", (text or "").upper()) if not re.search(r"\d{3,}", w)]
 
-    Banks add a different reference to each payment ("LOAN PAYMENT 4471"),
-    so any word with three or more digits in a row is ignored.
-    """
-    def words(text: str) -> list[str]:
-        return [w for w in re.findall(r"[A-Z0-9]+", (text or "").upper()) if not re.search(r"\d{3,}", w)]
 
-    return bool(words(a)) and words(a) == words(b)
+def same_payee(a: str | None, b: str | None) -> bool:
+    """The same name once reference numbers and dates are left out."""
+    return bool(_words(a)) and _words(a) == _words(b)
+
+
+def shares_a_word(a: str | None, b: str | None) -> bool:
+    """A word of three letters or more, other than an empty one, in both."""
+    def useful(text):
+        return {w for w in _words(text) if len(w) >= 3 and w not in EMPTY_WORDS}
+
+    return bool(useful(a) & useful(b))
 
 
 def could_pay(tx: Transaction, plan: Plan) -> bool:
-    """Whether an unlinked transaction looks like a payment of this plan:
-    same payee, same way, and at least half the expected amount."""
-    return (
-        plan.id not in tx.not_plans
-        and tx.direction == plan.direction
-        and same_payee(tx.payee, plan.payee)
-        and tx.amount * 2 >= plan.amount
-    )
+    """Whether an unlinked transaction looks like a payment of this plan.
+
+    Same way, and either the bank's payee and between half and twice the
+    amount, or, for a plan with only a name you typed, the exact amount (or
+    within £1 or 2% if the payee shares a word with the name).
+    """
+    if plan.id in tx.not_plans or tx.direction != plan.direction:
+        return False
+    if plan.payee is None:
+        close = max(CLOSE_POUNDS, plan.amount * CLOSE_SHARE)
+        return tx.amount == plan.amount or (
+            shares_a_word(tx.payee, plan.name) and abs(tx.amount - plan.amount) <= close
+        )
+    return same_payee(tx.payee, plan.payee) and plan.amount * AT_LEAST <= tx.amount <= plan.amount * AT_MOST
 
 
 def date_it_pays(plan: Plan, tx: Transaction, settled: Settled, any_date: bool = False) -> date | None:
     """The expected date this transaction pays, or None if there is none.
 
-    The nearest one not yet paid: either the latest date on or before the
-    transaction, or a later date it is early for. `any_date` is for a link
-    you made by hand, which may be for any date.
+    The latest date on or before the transaction, if it is still owed: a
+    payment that is late pays what is late. Otherwise the next date, if the
+    transaction is early enough for it. `any_date` is for a link you made
+    by hand, which pays the nearest date still owed, whatever it is.
     """
     reach = HAND_LINK_DAYS if any_date else early_days(plan)
     dates = expected_dates(plan, tx.date + timedelta(days=reach))
     free = [d for d in dates if (plan.id, d) not in settled.paid and d not in plan.skipped]
-    if not any_date:
-        due = [d for d in dates if d <= tx.date]
-        free = [d for d in free if d > tx.date or d == due[-1]]
-    return min(free, key=lambda d: (abs((d - tx.date).days), d), default=None)
+    if any_date:
+        return min(free, key=lambda d: (abs((d - tx.date).days), d), default=None)
+    due = [d for d in dates if d <= tx.date]
+    if due and due[-1] in free:
+        return due[-1]
+    return next((d for d in free if d > tx.date), None)
 
 
 def settle(plans: list[Plan], transactions: list[Transaction]) -> Settled:
@@ -84,7 +115,7 @@ def settle(plans: list[Plan], transactions: list[Transaction]) -> Settled:
 
     A transaction that already has a plan (from an earlier sync, or made by
     hand) keeps it. Otherwise it is offered to every plan it could pay and
-    goes to the one whose expected date is nearest.
+    goes to the one whose amount is closest, then whose date is nearest.
     """
     settled = Settled()
     by_id = {p.id: p for p in plans}
@@ -102,11 +133,16 @@ def settle(plans: list[Plan], transactions: list[Transaction]) -> Settled:
         choices = [(p, d) for p, d in choices if d is not None]
         if not choices:
             continue
-        plan, when = min(choices, key=lambda c: abs((c[1] - tx.date).days))
+        plan, when = min(choices, key=lambda c: (_gap(tx.amount, c[0].amount), abs((c[1] - tx.date).days)))
         settled.paid[(plan.id, when)] = tx.id
         settled.paid_on[(plan.id, when)] = tx.date
         settled.plan_of[tx.id] = plan.id
     return settled
+
+
+def _gap(paid: Decimal, expected: Decimal) -> Decimal:
+    """How far a payment is from the expected amount, as a share of it."""
+    return abs(paid - expected) / expected if expected else Decimal(0)
 
 
 def plan_payments(plan: Plan, settled: Settled, today: date, until: date) -> list[ExpectedPayment]:
@@ -124,7 +160,7 @@ def plan_payments(plan: Plan, settled: Settled, today: date, until: date) -> lis
         ExpectedPayment(
             name=plan.name, direction=plan.direction, amount=amount_on(plan, d), date=d,
             account=plan.account, plan=plan.id, paid_by=settled.paid.get((plan.id, d)),
-            skipped=d in plan.skipped, is_salary=plan.is_salary,
+            skipped=d in plan.skipped, is_salary=plan.is_salary, once=plan.repeat is None,
         )
         for d in dates[max(len(past) - 1, 0):]
     ]
@@ -133,12 +169,15 @@ def plan_payments(plan: Plan, settled: Settled, today: date, until: date) -> lis
 def counts(p: ExpectedPayment, today: date) -> bool:
     """Whether this payment still moves your balance.
 
-    Not if it is paid or skipped. Money out counts until it is paid, however
-    late. Money in counts until it is late.
+    Not if it is paid or skipped. Money out counts until it is paid, or
+    until the plan's next payment takes over; a one-off, which has no next
+    payment, for 30 days. Money in counts until it is late.
     """
     if p.paid_by is not None or p.skipped:
         return False
-    return p.direction == OUT or not is_late(p, today)
+    if p.direction == IN:
+        return not is_late(p, today)
+    return not (p.once and p.date < today - timedelta(days=ONE_OFF_OVERDUE_DAYS))
 
 
 def is_overdue(p: ExpectedPayment, today: date) -> bool:

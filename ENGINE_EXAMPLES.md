@@ -43,10 +43,16 @@ overdue: if it was not paid, the card still owes it, and it is expected again.
 
 ## B. Paid or not paid
 
-A transaction pays the expected payment nearest its date, if it is from the
-same payee and goes the same way. It can be early, by up to half the gap
-between payments (15 days for a monthly plan, 3 for a weekly one, 7 for a
-one-off), or late, until the plan's next payment falls due.
+A transaction pays a plan if it goes the same way, is from the plan's payee,
+and is between half and twice the amount. A plan with only a name you typed
+("Car service") is paid by the exact amount, or within £1 or 2% if the payee
+shares a word with the name.
+
+It pays the plan's latest date on or before it, if that one is still owed: a
+late payment pays what is late. Only when nothing is owed does it pay the
+next date early, by up to half the gap between payments (15 days for a
+monthly plan, 3 for a weekly one, 7 for a one-off). Where two plans fit, the
+closer amount wins.
 
 Income that has not arrived by its date is late from the next day.
 
@@ -72,15 +78,24 @@ Income that has not arrived by its date is late from the next day.
 - **B7. Skip.** You skip the gym's 1 April payment. It does not count. 1 May
   still does.
 - **B8. One transaction, one payment.** The weekly £10 was not paid on
-  3 March. One £10 transaction arrives on 9 March. It pays the 10 March
-  payment, the nearest one. The 3 March payment is still owed on the 9th, and
-  is dropped on the 10th when the next one falls due.
+  3 March. One £10 transaction arrives on 9 March. It pays the 3 March
+  payment, which was late. The 10 March payment is still to come.
+- **B8a. Late by more than half a month.** The gym is due on the 1st.
+  February's £40 arrives on 17 February. It pays 1 February, not 1 March, so
+  February is not counted twice and March is still to come.
+- **B8b. Early only when nothing is owed.** February's phone was paid. A £30
+  payment on 10 March pays 15 March, early. If February's had not been paid,
+  the 10 March payment would pay February's instead.
 - **B9. Different payee.** £30 to a different company on 15 March does not pay
   the phone plan.
 - **B10. Close enough (decision 3).** Energy expected £120; the transaction is
   £95. Paid.
 - **B11. Not close enough (decision 3).** Rent expected £600; £20 is sent to
   the landlord. Not paid. Rent still counts in full.
+- **B11a. Too much.** Prime, £8.99 to Amazon. A £400 Amazon order does not
+  pay it.
+- **B11b. The closer amount wins.** Prime £8.99 and Music £10.99, both to
+  Amazon on the 14th. A £10.99 payment pays Music.
 - **B12. Corrected by hand.** The engine linked a transaction to Rent. You say
   it isn't rent. The link is removed, rent goes back to not paid, and the next
   sync does not put the link back.
@@ -89,6 +104,13 @@ Income that has not arrived by its date is late from the next day.
 - **B14. Overdue for one round only (decision 4).** Gym, £40, was due
   1 February and never paid. On 1 March the March payment falls due. From then
   only March's counts; February's is dropped.
+
+- **B15. A plan you named yourself.** "Car service", £250 on 7 March, has no
+  payee. £250 to Kwik Fit the next day pays it; £245 does not. "Phone bill",
+  £30: £30.50 to "Vodafone Phone" pays it, because they share a word.
+- **B16. A one-off stops counting after 30 days.** The car service was due
+  on 7 January and never seen paid. It counts until 6 February, then it is
+  still shown as overdue but no longer counted.
 
 ## C. The balance line
 
@@ -159,6 +181,9 @@ counting that day's bills and not that day's pay. Never below £0.
   has not arrived. It is late, so a new cycle started on 25 March, the day it
   was expected, and runs to 24 April. On 25 March itself, with the salary
   still to come, the cycle that started on 25 February is still running.
+- **E5. Late salary that then arrives.** Salary due on 25 March arrives on
+  30 March. The cycle started on 25 March, and it still did once the salary
+  came.
 - **E3. Two incomes.** Salary on the 25th and a regular £300 on the 12th. Only
   the plan marked as salary sets payday.
 
@@ -173,6 +198,12 @@ counting that day's bills and not that day's pay. Never below £0.
 - **F5.** £600 to the landlord, linked to the Rent plan: bill.
 - **F6.** £2,000 in, linked to the Salary plan: income.
 - **F7.** £20 back from a shop: refund.
+- **F7a.** £15 back from an airline, on the card: refund.
+- **F10.** £20 to Dominos from the current account, and £20 from Mum into
+  savings the next day. Nothing says they are one move: a purchase and
+  income.
+- **F11.** Your £2,000 salary arrives on the day £2,000 leaves savings. The
+  salary is income, never one side of a move.
 - **F8.** £150 to an ISA that is not connected. Only one side is visible. The
   bank labels it a transfer: transfer.
 - **F9.** You change F1 to transfer. It stays a transfer after the next sync.
@@ -196,6 +227,8 @@ A purchase turned into instalments is replaced by its payments everywhere.
 You buy a £900 sofa on the card on 2 March and turn it into 3 payments of £300
 on 5 March, 5 April and 5 May.
 
+- **G10.** A transaction whose kind has not been decided is never counted
+  or left out quietly: the total refuses it.
 - **G7. Spending shows the payments.** The £900 is not in March's spending.
   Each £300 counts as a purchase, in the sofa's category, in the month it is
   paid.

@@ -13,6 +13,7 @@ has gone away. To print both answers for every case:
 
 This file goes when the old engine does.
 """
+import json
 import os
 import sys
 import uuid
@@ -27,7 +28,8 @@ from app.engine.kinds import decide_kinds
 from app.engine.line import balance_line, next_payday, pay_cycle, safe_to_spend, warnings
 from app.engine.paid import expected, is_late, settle
 from app.engine.totals import money_out_of_bank, net_worth, spending
-from app.models import AccountSetting, CommitmentRule, PlannedItem
+from app.models import AccountSetting, AuditEntry, CommitmentRule, PlannedItem
+from app.services.analytics.commitments import _match_key
 from app.services.engine_reader import read
 from tests.integration.test_oauth import _bearer
 from tests.integration.test_planned_matching import API, World
@@ -169,7 +171,8 @@ def store(case: Case, client, db, monkeypatch):
                 db.add(CommitmentRule(
                     user_id=w.user.id, direction=way, label=p.name, amount=D(p.amount),
                     cadence="monthly" if p.every == "month" else "weekly", next_date=p.next or p.first,
-                    source="manual", status="confirmed", is_payday=p.salary, account_id=account_id,
+                    source="detected", status="confirmed", is_payday=p.salary, account_id=account_id,
+                    match_key=_match_key(way, p.name),
                     # Made the day before it starts, so nothing is expected earlier.
                     created_at=datetime.combine(p.first - timedelta(days=1), datetime.min.time(), timezone.utc),
                 ))
@@ -231,7 +234,10 @@ def things_of(case: Case):
         ))
     plans = [
         new.Plan(
-            p.name, p.name, p.name, p.direction, D(p.amount), p.account, p.first,
+            # A repeating plan was found in your history, so it has the
+            # bank's payee; a one-off or instalments only a name you typed.
+            p.name, p.name, p.name if p.every and not p.times else None, p.direction, D(p.amount), p.account,
+            p.first,
             repeat={"month": new.MONTHLY, "week": new.WEEKLY, None: None}[p.every] if not p.times else new.MONTHLY,
             times=p.times, total=p.total and D(p.total), is_salary=p.salary,
             replaces=p.replaces, card="card" if p.replaces and case.card else None,
@@ -373,7 +379,7 @@ DIFFERENT: dict[str, list[str]] = {
     "due_today": ["line"],
     "taken_today": ["safe"],
     "taken_early": ["safe", "line"],
-    "weekly_missed_one": ["safe"],
+    "weekly_missed_one": ["line"],
     "due_yesterday": ["safe", "line"],
     "salary_early": ["safe", "payday", "cycle", "line"],
     "salary_a_day_early": ["safe", "payday", "cycle", "line"],
@@ -385,7 +391,6 @@ DIFFERENT: dict[str, list[str]] = {
     "income_before_bill": ["safe"],
     "two_incomes": ["safe"],
     "underpaid": ["safe", "line"],
-    "one_off_paid_less": ["safe", "line"],
     "missed_a_month": ["safe", "line"],
     "card_with_instalments": ["safe", "line", "short"],
     "spending_instalments": ["safe", "line"],
@@ -439,6 +444,91 @@ def test_the_signed_in_check_shows_both_answers(key, client, db_session, monkeyp
     assert ("safe_to_spend" in body["different"]) == ("safe" in DIFFERENT.get(key, []))
     assert ("line" in body["different"]) == ("line" in DIFFERENT.get(key, []))
     assert body["left_out"] == []
+    assert ("pay_cycle_start" in body["different"]) == ("cycle" in DIFFERENT.get(key, []))
+
+
+def test_the_check_says_what_paid_each_plan_and_what_did_not(client, db_session, monkeypatch):
+    case = Case(
+        "The phone was paid today; £400 went to the phone company too",
+        txs=(T("phone", 30, day(10), "Phone"), T("big", 400, day(9), "Phone")), balance=570,
+    )
+    w, _ = store(case, client, db_session, monkeypatch)
+    body = client.get(f"{API}/analytics/engine-check", headers=_bearer(w.web)).json()
+    phone = next(row for row in body["plans"] if row["plan"] == "Phone")
+    assert phone["paid_by"]["date"] == "2027-03-10" and not phone["counts"]
+    assert [(row["amount"], row["plan"]) for row in body["not_linked"]] == [("400", "Phone")]
+    assert "half and twice" in body["not_linked"][0]["why"]
+    assert body["new"]["coming_up"][0]["name"] == "Salary"
+
+
+def _claude_wrote(db, w, target_kind, tool, target_id, changes):
+    """A change Claude made through its connection, not yet accepted."""
+    db.add(AuditEntry(
+        user_id=w.user.id, kind="write", tool=tool, target_kind=target_kind, target_id=target_id,
+        target_label="x", changes=json.dumps(changes), client_id="claude", created_target=tool.startswith("add"),
+    ))
+    db.commit()
+
+
+def _read_back(case, client, db, monkeypatch, change):
+    w, _ = store(case, client, db, monkeypatch)
+
+    def go():
+        change(w)
+        return read(db, w.user, case.today)
+
+    return w.as_user(go)
+
+
+def test_a_change_claude_made_is_not_seen_until_accepted(client, db_session, monkeypatch):
+    """Claude lowered the phone to £10. Until you accept, the engine reads £30."""
+    def lower(w):
+        rule = next(r for r in db_session.query(CommitmentRule).filter_by(user_id=w.user.id) if r.label == "Phone")
+        rule.amount = D(10)
+        _claude_wrote(db_session, w, "commitment", "update_commitment", rule.id,
+                      [{"field": "amount", "before": "30", "after": "10"}])
+
+    got = _read_back(CASES["plain"], client, db_session, monkeypatch, lower)
+    assert next(p for p in got.plans if p.name == "Phone").amount == D(30)
+    assert got.left_out == ["Phone: Claude's change to it, until you accept it"]
+    assert answer(CASES["plain"], got.accounts, got.plans, got.transactions).safe == ask_new(CASES["plain"]).safe
+
+
+def test_a_payment_claude_added_is_left_out_until_accepted(client, db_session, monkeypatch):
+    def add(w):
+        item = PlannedItem(user_id=w.user.id, name="Gift", direction="income", kind="one_off",
+                           start_date=day(12), amount=D(500), created_via="mcp")
+        db_session.add(item)
+        db_session.commit()
+        _claude_wrote(db_session, w, "planned_event", "add_planned_event", item.id, [])
+
+    got = _read_back(CASES["plain"], client, db_session, monkeypatch, add)
+    assert "Gift" not in [p.name for p in got.plans]
+    assert got.left_out == ["Gift: added by Claude, until you accept it"]
+
+
+def test_a_payment_claude_removed_still_counts_until_accepted(client, db_session, monkeypatch):
+    def remove(w):
+        item = PlannedItem(user_id=w.user.id, name="Garage", direction="expense", kind="one_off",
+                           start_date=day(18), amount=D(250), active=False)
+        db_session.add(item)
+        db_session.commit()
+        _claude_wrote(db_session, w, "planned_event", "remove_planned_event", item.id,
+                      [{"field": "active", "before": True, "after": False}])
+
+    got = _read_back(CASES["plain"], client, db_session, monkeypatch, remove)
+    assert "Garage" in [p.name for p in got.plans]
+
+
+def test_instalments_for_a_purchase_long_ago_still_know_the_card(client, db_session, monkeypatch):
+    """A 24-month plan in its 14th month: the purchase is older than the
+    transactions the reader looks at, and the card must still not ask for it."""
+    old = T("sofa", 900, date(2025, 12, 2), "Sofa Shop", account="card")
+    case = Case("Instalments for a purchase made 15 months ago",
+                (SALARY, P("Sofa", 300, day(15), times=3, total=900, replaces="sofa")), (old,), card=Card(1300))
+    got = _read_back(case, client, db_session, monkeypatch, lambda w: None)
+    sofa = next(p for p in got.plans if p.name == "Sofa")
+    assert sofa.card is not None
 
 
 def test_the_check_is_for_the_web_session_only(client, db_session, monkeypatch):

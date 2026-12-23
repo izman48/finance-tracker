@@ -17,6 +17,7 @@ derives the amount still due and the spend since the statement (unbilled).
 | `PATCH /api/v1/analytics/accounts/{account_id}/settings` | `CurrentUser`; role, overdraft, repayment config, `pay_from_account_id`, `instalment_card`, `card_apr` (0-100, encrypted, credit only). Returns `warnings` (see below). Role, strategy and cadence are enums (422). Repayment fields only on a credit account (the role after the patch). `scheduled` only on a card marked `instalment_card`; a card already on it can still be edited, but switching to it or unmarking the card is 422. |
 | `GET /api/v1/analytics/accounts/{account_id}/repayments` | `CurrentUser` |
 | `POST /api/v1/analytics/accounts/{account_id}/repayments` | `CurrentUser` |
+| `POST /api/v1/analytics/accounts/{account_id}/repayments/skip` | `CurrentUser`; skips the next repayment, 404 when none is coming. |
 | `DELETE /api/v1/analytics/accounts/{account_id}/repayments/{item_id}` | `CurrentUser` |
 | `GET /api/v1/analytics/accounts/{account_id}/statements` | `CurrentUser`; newest 24 statements plus `current` (amount still due, unbilled, paid), `missing_statement` (the current one's due date has passed), `warnings` and `card_apr` and `next_payment` (amount, date, pay-from account name, from `repayment_events`; null while a commitment is tied to the card (which of the two the forecast counts depends on its window), so it never disagrees with the forecast), derived on read. |
 | `POST /api/v1/analytics/accounts/{account_id}/statements` | `CurrentUser`; manual statement, credit accounts only (else 422); same card and date twice is 409. |
@@ -60,6 +61,14 @@ current statement's due date, then monthly, rolled forward past dates
 already gone; with no statement, the card's `repayment_day`, else 30 days
 from today. Summary, forecast and projections all read these through
 `repayment_events` / `scheduled_outflows`.
+
+**Skip** (`skip_next_repayment`, for a payment made early): stores the skipped due date in
+`account_settings.repayment_skipped_through` (migration `b4d6f8a0c2e5`), and the schedule leaves out
+every pay day up to it. What the card still owes goes on the pay days after, so a skip never hides a
+debt; until the early payment syncs, those later payments are overstated. A skipped statement's amount
+moves to the next pay day with the rest of the balance. A commitment tied to the card loses its dates
+up to the skip too, so it can't bring the payment back. Changing when or how the card is repaid clears
+the skip. The new engine's side-by-side check can't carry it and says so in `left_out`.
 
 **Warnings** (`services/analytics/repayment_warnings.py`, T-10-5): codes plus string values,
 worded by the UI, about the card's next repayment as the forecast plans it: `interest_cost`
@@ -106,7 +115,8 @@ payment is projected (`docs/known-gaps.md`).
 `test_card_link.py`, `test_card_installments.py`,
 `test_card_repayment_once.py`, `test_card_payment_indicators.py`,
 `test_card_statement_position.py`, `test_statement_balance_strategy.py`;
-`api/tests/integration/test_card_statements_api.py`, `test_statement_strategy_api.py`.
+`api/tests/integration/test_card_statements_api.py`, `test_statement_strategy_api.py`,
+`test_skip_card_repayment_api.py`; `api/tests/unit/test_skip_card_repayment.py`.
 
 ## Touchpoints
 

@@ -174,7 +174,8 @@ fetch('/api/v1/analytics/engine-check', {headers: {Authorization: 'Bearer ' + lo
 
 What the reader cannot carry yet (each is listed in the result when it
 applies): a card that is not repaid monthly in full or by a fixed amount; a
-bill that is really a card's repayment (the card's own is used); the last
+bill that is really a card's repayment (the card's own is used); a card
+repayment you skipped (it is still counted until its date passes); the last
 penny of instalments that have interest or a fee.
 
 What it cannot know, because the old tables do not record it: that you

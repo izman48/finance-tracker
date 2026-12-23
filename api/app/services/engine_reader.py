@@ -76,7 +76,10 @@ def read(db: Session, user, today: date) -> Read:
     cards = {a.id for a in kept.values() if roles[a.id] == AccountRole.CREDIT}
 
     for acc in kept.values():
-        out.accounts.append(_account(acc, roles[acc.id], settings.get(acc.id), out.left_out))
+        setting = settings.get(acc.id)
+        out.accounts.append(_account(acc, roles[acc.id], setting, out.left_out))
+        if acc.id in cards and setting and (setting.repayment_skipped_through or date.min) >= today:
+            out.left_out.append(f"{acc.display_name}: that you skipped its next repayment, so it is still counted")
 
     rules = _accepted_rules(db, user, out.left_out)
     # A bill that is really a card's repayment is the same money as the

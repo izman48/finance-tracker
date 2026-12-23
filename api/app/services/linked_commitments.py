@@ -2,9 +2,10 @@
 (T-10-8b; generalised in T-11-3b, ADR-002 section 3).
 
 The holding is the source of truth (sec T-10-8): the user's web edits and
-skip, mark-as-recurring, Claude's update and dismiss tools, and undoing an
+mark-as-recurring, Claude's update and dismiss tools, and undoing an
 earlier Claude change all get 409 for the bill's amount, cadence, dates and
-status. Renaming the bill stays open. The link set is the union of loan links
+status. Renaming the bill stays open, and so does skipping one loan payment
+(paid early): the schedule itself doesn't change. The link set is the union of loan links
 (`liabilities.linked_commitment_id`) and `commitment_links`, so every caller
 of `linked_commitment_ids` covers both. Models only, so any service can
 import it without a cycle.
@@ -100,3 +101,12 @@ def refuse_linked_edit(db: Session, user_id: uuid.UUID, commitment_id: uuid.UUID
         check(db, user_id, commitment_id, fields)
     except LinkedCommitmentEdit as refused:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=refused.owner.detail) from None
+
+
+def refuse_linked_skip(db: Session, user_id: uuid.UUID, commitment_id: uuid.UUID) -> None:
+    """409 for skipping an investment's contribution. A loan's or mortgage's
+    payment can be skipped: it only leaves the forecast, and the debt keeps
+    following its own schedule."""
+    owner = linked_commitments(db, user_id).get(commitment_id)
+    if owner is not None and owner.kind == "holding":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=owner.detail)

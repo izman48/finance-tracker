@@ -49,7 +49,8 @@ export function bothCounted(assets: Asset[], liabilities: Liability[]): boolean 
 const LINKED_CODES = new Set(['linked_to_liability', 'linked_to_holding'])
 
 /** The API's message when a bill that carries a loan's repayment or an
- *  investment's contribution is edited, skipped or dismissed outside it
+ *  investment's contribution is edited or dismissed outside it, or a
+ *  contribution is skipped
  *  (409 `linked_to_liability` / `linked_to_holding`), or null for any other
  *  failure. The browser shows the API's words and adds none. */
 export function linkedEditMessage(error: unknown): string | null {

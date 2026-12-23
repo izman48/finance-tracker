@@ -187,6 +187,9 @@ CASES: dict[tuple[str, str, str], Case] = {
         f"{API}/analytics/accounts/{acc}/repayments",
         json={"due_date": "2026-11-20", "amount": "100"},
     ),
+    ("POST", f"{API}/analytics/accounts/{{account_id}}/repayments/skip", "account_id"): lambda w, acc: w.client.post(
+        f"{API}/analytics/accounts/{acc}/repayments/skip",
+    ),
     ("DELETE", f"{API}/analytics/accounts/{{account_id}}/repayments/{{item_id}}", "account_id"): lambda w, acc: w.client.delete(
         f"{API}/analytics/accounts/{acc}/repayments/{uuid.uuid4()}",
     ),

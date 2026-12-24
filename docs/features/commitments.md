@@ -93,6 +93,16 @@ becomes an ordinary one the user can edit or dismiss (D4).
 cadence as a linked repayment *and* a payment date within 3 days of it; an
 unrelated bill of the same amount on another day is still suggested.
 
+## Dates at month end
+
+A payment on the 29th to 31st falls on the last day of a shorter month and
+is back on its own day after it: 31 January, 28 February, 31 March. Dates
+are always counted from one fixed date (`cadence.nth_date`), never from the
+date before. `next_date` is moved on when it passes and by Skip, so when
+February cuts it `CommitmentRule.move_to` keeps the day in `month_day`.
+Choosing another date, on the web or through Claude, forgets it. Rows saved
+before `month_day` existed have none, and it is never guessed.
+
 ## Code
 
 **API**:
@@ -112,6 +122,8 @@ plaintext status, cadence, `is_payday`, `card_account_id`,
 `skipped_through`, `ends_on`). `ends_on` is the last date a commitment can
 fall on (`cadence.commitment_occurrences` stops there); it is set for a
 liability's linked repayment ([liabilities.md](liabilities.md)).
+`month_day` is the day a payment is set for when a short month cut its
+`next_date` (null otherwise; see "Dates at month end").
 
 **Services**: `services/analytics/commitments.py` (`detect_recurring`,
 `sync_suggestions`, `commitment_from_transaction`, `skip_commitment`, payday

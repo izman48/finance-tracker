@@ -226,3 +226,21 @@ def test_deleting_the_account_removes_its_links_and_keeps_other_users(links, cli
     assert res.status_code == 200, res.text
     owners = {r.user_id for r in db_session.query(CommitmentLink)}
     assert owners == {bystander.user.id}
+
+
+def test_a_loans_bill_remembers_the_loans_day():
+    """A loan on the 31st whose next payment is in February: the bill it
+    keeps in step is back on the 31st in March."""
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from app.models import CommitmentRule
+    from app.services import liability_links
+
+    loan = SimpleNamespace(
+        balance=Decimal("1000"), apr=Decimal("0"), payment=Decimal("100"), start_date=date(2026, 8, 31), cadence="monthly",
+        balance_as_of=date(2027, 2, 1), opted_out=False, commitment_created=False,
+    )
+    bill = CommitmentRule()
+    liability_links.sync(loan, bill, date(2027, 2, 10))
+    assert (bill.next_date, bill.month_day) == (date(2027, 2, 28), 31)

@@ -2,7 +2,7 @@
 
 Step 3 of `ENGINE_DESIGN.md`. 34 situations were given to both engines: the
 old one through the routes the screens use, the new one (`api/app/engine`)
-directly. They agree on 16 and differ on 18.
+directly. They agree on 17 and differ on 17.
 
 Updated after the HQ review of PR 310 (2026-11-29); what changed is under
 "Changed after review".
@@ -19,7 +19,7 @@ Unless a case says otherwise: today is 10 March, one current account holds
 £1,000, salary is £2,000 on the 25th (last paid 25 February), and the phone
 is £30 on the 15th.
 
-## Where the old engine is wrong (11)
+## Where the old engine is wrong (10)
 
 No decision is needed for these. The new answer is the correct one.
 
@@ -35,7 +35,6 @@ No decision is needed for these. The new answer is the correct one.
 | Payday is today and the salary has not arrived (balance £400, rent £600 on 1 April) | The chart leaves today's salary out, so it warns the account goes below £0 on 1 April | Salary is on the chart today; no warning |
 | A one-off £250 was due on the 7th and is not paid | Safe to spend counts it today; the chart puts it on tomorrow | Both put it on today |
 | £100 in three payments | £33.33 three times: £99.99 | £33.33, £33.33, £33.34 |
-| A bill on the 31st, first due 31 January | 31 Jan, 28 Feb, then 28 March for good | 31 Jan, 28 Feb, 31 March |
 
 The first five are one cause. The old engine has a bill's next date and
 nothing that says whether it has been paid. The salary rows are the same
@@ -179,4 +178,5 @@ penny of instalments that have interest or a fee.
 
 What it cannot know, because the old tables do not record it: that you
 pressed Skip on a bill (the skipped payment will look missed, for one
-round), and the true day of a bill that has already drifted to the 28th.
+round), and the true day of a bill that drifted to the 28th before the old engine
+learned to remember it (`commitment_rules.month_day`).

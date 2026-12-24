@@ -386,7 +386,6 @@ DIFFERENT: dict[str, list[str]] = {
     "payday_today": ["cycle", "line", "short"],
     "one_off_overdue": ["line"],
     "instalments_uneven": ["line"],
-    "month_end": ["line"],
     # The rule was changed on purpose (the decisions in ENGINE_DESIGN.md).
     "income_before_bill": ["safe"],
     "two_incomes": ["safe"],

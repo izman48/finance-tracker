@@ -31,7 +31,7 @@ from app.schemas.plan import (
     BudgetCommitment, CommitmentGroup, CommitmentItem, MoneyIn, MoneyInItem, PlanBudget, PlanBudgets,
     PlanCommitments, PlanCycle, PlanResponse,
 )
-from app.services.analytics.cadence import _step, _step_back, commitment_occurrences
+from app.services.analytics.cadence import _step, commitment_occurrences, occurrences_between
 from app.services.analytics.commitments import commitment_matcher, transaction_match_key
 from app.services.analytics.common import _d, _load, _today, resolve_roles
 from app.services.analytics.late_income import income_payments, income_rule_keys, late_incomes
@@ -158,7 +158,7 @@ def _chosen(tx: Transaction, rules) -> bool:
 
 
 _MATCH_FIELDS = ("id", "direction", "label", "match_key", "amount", "cadence", "interval_days", "interval_months",
-                 "next_date", "created_at", "skipped_through")
+                 "next_date", "month_day", "created_at", "skipped_through")
 
 
 def _as_rule(db: Session, version, claude: list):
@@ -240,7 +240,7 @@ def _settle(version, payments: list[Transaction], start: date, eve: date) -> tup
     cadence of its date, last cycle's included, so a late payment for last
     cycle never takes this cycle's (sec on #307). A missed match leaves a
     bill unpaid and still counted: the safe side."""
-    first = _step_back(start, version.cadence, version.interval_days, version.interval_months)
+    first = _step(start, version.cadence, version.interval_days, version.interval_months, -1)
     due = _due(version, first, eve)
     for tx in payments:
         day = tx.transaction_date.date()
@@ -255,17 +255,9 @@ def _cadence_days(version, d: date) -> int:
 
 
 def _due(version, start: date, eve: date) -> list[date]:
-    """Its instalment dates in [start, eve]. The stored next date may be
-    ahead of the window, so step back past `start` first (lessons, #210)."""
-    d, guard = version.next_date, 0
-    while d is not None and d >= start and guard < 600:
-        d = _step_back(d, version.cadence, version.interval_days, version.interval_months)
-        guard += 1
-    if d is None:
-        return []
-    walk = SimpleNamespace(next_date=d, cadence=version.cadence, interval_days=version.interval_days,
-                           interval_months=version.interval_months, ends_on=getattr(version, "ends_on", None))
-    return commitment_occurrences(walk, start, eve)
+    """Its instalment dates in [start, eve], also those before the stored
+    next date, which may be ahead of the window (lessons, #210)."""
+    return [] if version.next_date is None else occurrences_between(version, start, eve)
 
 
 def _group_name(category: str | None, savings: bool) -> str:

@@ -65,7 +65,7 @@ def paid_contributions(link_row: CommitmentLink, rule: CommitmentRule, today: da
     k = (start.year - anchor.year) * 12 + (start.month - anchor.month) - 1
     out = []
     while True:
-        when = _add_months(anchor, k)
+        when = _add_months(anchor, k, rule.month_day)
         if when > today:
             break
         if when >= start:

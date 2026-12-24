@@ -120,11 +120,11 @@ def test_the_payday_shown_is_unchanged(client, db_session):
 def test_secs_past_date_variant_is_refused(client, db_session):
     """sec on #121: Claude set the salary to a *past* date on the "in 2 days"
     schedule, which sync then rolled forward. A past next_date is now 422."""
-    from app.services.analytics.cadence import _step_back
+    from app.services.analytics.cadence import _step
     from tests.integration.test_oauth import _bearer
 
     w = World(client, db_session)
-    past = _step_back(TODAY + timedelta(days=2), "monthly", None, None)
+    past = _step(TODAY + timedelta(days=2), "monthly", None, None, -1)
     res = client.post(
         f"{API}/planning/commitments/{w.salary}/update",
         json={"next_date": past.isoformat(), "dry_run": False, "idempotency_key": "past-salary-0001"},

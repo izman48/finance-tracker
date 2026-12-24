@@ -37,7 +37,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Account, CommitmentDirection, CommitmentRule, CommitmentStatus, Transaction
 
-from .cadence import _step, _step_back
+from .cadence import index_on_or_after, nth_date
 from .commitments import _normalise_merchant, rule_match_keys, transaction_match_key
 from .common import _d, _load, detect_internal_transfers, resolve_roles
 from .planned_matching import _STOP_WORDS, tolerance
@@ -71,16 +71,7 @@ class LateIncome:
 
 def last_expected(rule: CommitmentRule, today: date) -> date:
     """The latest occurrence on or before today, whatever next_date says."""
-    step = (rule.cadence, rule.interval_days, rule.interval_months)
-    d = rule.next_date
-    guard = 0
-    while d > today and guard < 600:
-        d = _step_back(d, *step)
-        guard += 1
-    while _step(d, *step) <= today and guard < 1200:
-        d = _step(d, *step)
-        guard += 1
-    return d
+    return nth_date(rule, index_on_or_after(rule, today + timedelta(days=1)) - 1)
 
 
 def late_incomes(db: Session, user, today: date) -> dict[uuid.UUID, LateIncome]:

@@ -134,7 +134,7 @@ def sync(liability: Liability, rule: CommitmentRule, today: date) -> None:
     rule.cadence = cadence
     rule.interval_days = interval_days
     rule.interval_months = None
-    rule.next_date = figures["next_payment_date"] or figures["payoff_date"]
+    rule.move_to(figures["next_payment_date"] or figures["payoff_date"], liability.start_date.day)
     rule.ends_on = figures["payoff_date"]
     if liability.commitment_created:
         rule.label = commitment_label(liability)

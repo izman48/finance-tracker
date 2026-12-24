@@ -59,7 +59,7 @@ def _check_schedule_clears(terms: LiabilityCreate) -> None:
         return
     first = service.next_payment_on(terms.start_date, terms.cadence, terms.balance_as_of, common._today())
     try:
-        schedule = service.amortise(terms.balance, terms.apr, terms.payment, first, terms.cadence)
+        schedule = service.amortise(terms.balance, terms.apr, terms.payment, first, terms.cadence, terms.start_date.day)
     except service.PaymentTooLow as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=exc.message)
     if terms.kind == "mortgage" and len(schedule.rows) > MORTGAGE_MAX_YEARS * service.PERIODS_PER_YEAR[terms.cadence]:

@@ -26,7 +26,7 @@ from app.models import (
 
 from app.services.linked_commitments import check as check_linked, linked_commitment_ids
 
-from .cadence import _cadence_from_interval, _step, _step_back, commitment_occurrences
+from .cadence import _cadence_from_interval, _step, commitment_occurrences, index_on_or_after, nth_date
 from .card_links import link_card_commitments
 from .common import _d, _load, _today, detect_internal_transfers, is_card_settlement, resolve_roles
 
@@ -308,11 +308,7 @@ def detect_recurring(db: Session, user) -> list[dict]:
             continue
 
         # Otherwise surface the first occurrence that is still ahead of us.
-        next_date = _step(last_date, cadence, interval_days, interval_months)
-        guard = 0
-        while next_date < today and guard < 600:
-            next_date = _step(next_date, cadence, interval_days, interval_months)
-            guard += 1
+        next_date = _first_after(last_date, cadence, interval_days, interval_months, today - timedelta(days=1))
 
         # Label from the real descriptions, not the normalised key — the key is
         # an internal grouping artefact and reads badly ("LOAN PAYMENT REF").
@@ -329,6 +325,7 @@ def detect_recurring(db: Session, user) -> list[dict]:
                 "interval_days": interval_days,
                 "interval_months": interval_months,
                 "next_date": next_date,
+                "month_day": last_date.day,
                 "match_key": _match_key(direction, merchant),
             }
         )
@@ -368,12 +365,8 @@ def commitment_from_transaction(db: Session, user, transaction_id: str, cadence:
         interval_months = 3 if cadence == CommitmentCadence.EVERY_N_MONTHS.value else None
 
     # Next occurrence: step from the transaction date forward until it's in the future.
-    d = tx.transaction_date.date()
-    today = _today()
-    guard = 0
-    while d <= today and guard < 600:
-        d = _step(d, cadence, None, interval_months)
-        guard += 1
+    paid_on = tx.transaction_date.date()
+    d = paid_on if paid_on > _today() else _first_after(paid_on, cadence, None, interval_months, _today())
 
     key = _match_key(direction, label)
     # match_key is encrypted at rest — dedupe against the user's rules in Python.
@@ -396,7 +389,6 @@ def commitment_from_transaction(db: Session, user, transaction_id: str, cadence:
         rule.amount = _d(tx.amount)
         rule.cadence = cadence
         rule.interval_months = interval_months
-        rule.next_date = d
     else:
         rule = CommitmentRule(
             user_id=user.id,
@@ -405,12 +397,12 @@ def commitment_from_transaction(db: Session, user, transaction_id: str, cadence:
             amount=_d(tx.amount),
             cadence=cadence,
             interval_months=interval_months,
-            next_date=d,
             source=CommitmentSource.MANUAL.value,
             status=CommitmentStatus.CONFIRMED.value,
             match_key=key,
         )
         db.add(rule)
+    rule.move_to(d, paid_on.day)
     db.commit()
     db.refresh(rule)
     return rule
@@ -513,10 +505,8 @@ def sync_suggestions(db: Session, user) -> None:
     # same way in commitment_occurrences; this just persists it for display.)
     today = _today()
     for rule in existing_rules:
-        guard = 0
-        while rule.next_date and rule.next_date < today and guard < 600:
-            rule.next_date = _step(rule.next_date, rule.cadence, rule.interval_days, rule.interval_months)
-            guard += 1
+        if rule.next_date and rule.next_date < today:
+            _move_on(rule, index_on_or_after(rule, today))
 
     # A liability's linked repayment is often a new bill named after the
     # lender, so its bank payments don't share its key. Never suggest them
@@ -532,21 +522,20 @@ def sync_suggestions(db: Session, user) -> None:
             _is_repayment(cand, r) for r in repayments
         ):
             continue
-        db.add(
-            CommitmentRule(
-                user_id=user.id,
-                direction=cand["direction"],
-                label=cand["label"],
-                amount=cand["amount"],
-                cadence=cand["cadence"],
-                interval_days=cand["interval_days"],
-                interval_months=cand["interval_months"],
-                next_date=cand["next_date"],
-                source=CommitmentSource.DETECTED.value,
-                status=CommitmentStatus.SUGGESTED.value,
-                match_key=cand["match_key"],
-            )
+        rule = CommitmentRule(
+            user_id=user.id,
+            direction=cand["direction"],
+            label=cand["label"],
+            amount=cand["amount"],
+            cadence=cand["cadence"],
+            interval_days=cand["interval_days"],
+            interval_months=cand["interval_months"],
+            source=CommitmentSource.DETECTED.value,
+            status=CommitmentStatus.SUGGESTED.value,
+            match_key=cand["match_key"],
         )
+        rule.move_to(cand["next_date"], cand["month_day"])
+        db.add(rule)
     db.commit()
     # Same self-heal pattern as match_key above: card links need the user's key.
     link_card_commitments(db, user)
@@ -571,6 +560,20 @@ def _is_repayment(cand: dict, rule: CommitmentRule) -> bool:
         if abs((d - cand["next_date"]).days) <= _REPAYMENT_DAY_TOLERANCE:
             return True
     return False
+
+
+def _first_after(d: date, cadence: str, interval_days: int | None, interval_months: int | None, day: date) -> date:
+    """The first payment after both `d` and `day`, counted from `d`."""
+    n = 1
+    while _step(d, cadence, interval_days, interval_months, n) <= day:
+        n += 1
+    return _step(d, cadence, interval_days, interval_months, n)
+
+
+def _move_on(rule: CommitmentRule, payments: int) -> None:
+    """Move the stored next date on, remembering the day it is set for when
+    a short month cuts it (the 31st is back after 28 February)."""
+    rule.move_to(nth_date(rule, payments), max(rule.next_date.day, rule.month_day or 0))
 
 
 def skip_commitment(db: Session, user, commitment_id):
@@ -600,7 +603,7 @@ def skip_commitment(db: Session, user, commitment_id):
         # next missed payment is flagged as usual.
         rule.skipped_through = late.expected_date
     else:
-        rule.next_date = _step(rule.next_date, rule.cadence, rule.interval_days, rule.interval_months)
+        _move_on(rule, 1)
     db.commit()
     db.refresh(rule)
     return rule
@@ -692,10 +695,8 @@ def last_payday(db: Session, user, today: date) -> date | None:
     best: date | None = None
     for r in incomes:
         d = r.next_date
-        guard = 0
-        while d > today and guard < 600:
-            d = _step_back(d, r.cadence, r.interval_days, r.interval_months)
-            guard += 1
-        if d <= today and (best is None or d > best):
+        if d > today:
+            d = nth_date(r, index_on_or_after(r, today + timedelta(days=1)) - 1)
+        if best is None or d > best:
             best = d
     return best

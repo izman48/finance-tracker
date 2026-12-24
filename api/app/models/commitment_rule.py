@@ -10,7 +10,7 @@ from decimal import Decimal
 from enum import Enum
 
 from sqlalchemy import Boolean, Date, DateTime, ForeignKey, String, func
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from app.core.encryption import UserEncryptedDecimal, UserEncryptedString
 
@@ -61,6 +61,10 @@ class CommitmentRule(Base):
     interval_days: Mapped[int | None] = mapped_column(nullable=True)   # for custom_days
     interval_months: Mapped[int | None] = mapped_column(nullable=True)  # for every_n_months
     next_date: Mapped[date] = mapped_column(Date)
+    # The day of the month the payment is set for, when a short month cut
+    # `next_date` (28 Feb for a bill on the 31st), so the dates after it go
+    # back to that day. Null = `next_date` is on its own day. Set by `move_to`.
+    month_day: Mapped[int | None] = mapped_column(nullable=True)
 
     source: Mapped[str] = mapped_column(String(10), default=CommitmentSource.DETECTED.value)
     status: Mapped[str] = mapped_column(String(10), default=CommitmentStatus.SUGGESTED.value)
@@ -113,3 +117,19 @@ class CommitmentRule(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+    def move_to(self, next_date: date, month_day: int) -> None:
+        """Set the next date, remembering the day of the month it is meant
+        for when a short month cut it. Set the cadence first: one counted in
+        days has no such day."""
+        self.next_date = next_date
+        by_month = self.cadence in (CommitmentCadence.MONTHLY.value, CommitmentCadence.EVERY_N_MONTHS.value)
+        self.month_day = month_day if by_month and month_day > next_date.day else None
+
+    @validates("next_date")
+    def _a_new_date_brings_its_own_day(self, _key: str, value: date) -> date:
+        """A date someone chooses replaces the remembered day; saving the
+        same date again keeps it."""
+        if value != self.next_date:
+            self.month_day = None
+        return value

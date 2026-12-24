@@ -9,7 +9,6 @@ compatibility shim over this package.
 from .cadence import (  # noqa: F401
     _cadence_from_interval,
     _step,
-    _step_back,
     commitment_occurrences,
 )
 from .commitments import (  # noqa: F401
@@ -67,7 +66,6 @@ __all__ = [
     # cadence
     "_cadence_from_interval",
     "_step",
-    "_step_back",
     "commitment_occurrences",
     # commitments
     "_match_key",

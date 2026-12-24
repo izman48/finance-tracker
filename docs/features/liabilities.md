@@ -21,7 +21,9 @@ list (T-10-10) build on it.
   balance: the next payment is the first on or after today, and after the
   as-of date (that day's payment is already in the entered balance), so it is
   never a past date. A stored row whose schedule no longer clears shows null
-  schedule figures rather than failing the list.
+  schedule figures rather than failing the list. A loan that starts on the
+  29th to 31st is paid on the last day of a shorter month and back on its own
+  day after it.
 - **Bounded**: a payment that doesn't cover the first period's interest, or
   doesn't clear the balance within 50 years (600 months), is a 422 with a
   plain message. Nothing is stored.

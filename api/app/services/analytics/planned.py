@@ -34,22 +34,24 @@ def planned_events(item: PlannedItem, start: date, end: date) -> list[tuple]:
 
     if item.kind == "installment_plan":
         per = installment_amount(item.total_amount, item.installments or 1, item.apr, item.fee_amount)
-        d = item.start_date
-        for _ in range(item.installments or 0):
+        for n in range(item.installments or 0):
+            d = _nth_payment(item, n)
             if start <= d <= end:
                 out.append((d, sign * per))
-            d = _step(d, item.cadence or "monthly", item.interval_days, item.interval_months)
         return out
 
     # recurring
-    d = item.start_date
-    guard = 0
-    while d <= end and guard < 600:
+    n = 0
+    while (d := _nth_payment(item, n)) <= end and n < 600:
         if d >= start and (item.end_date is None or d <= item.end_date):
             out.append((d, sign * _d(item.amount)))
-        d = _step(d, item.cadence or "monthly", item.interval_days, item.interval_months)
-        guard += 1
+        n += 1
     return out
+
+
+def _nth_payment(item: PlannedItem, n: int) -> date:
+    """Always counted from the start date, so the 31st stays the 31st."""
+    return _step(item.start_date, item.cadence or "monthly", item.interval_days, item.interval_months, n)
 
 
 def planned_expense_occurrences(planned: list, states: dict, start, end) -> list[tuple]:

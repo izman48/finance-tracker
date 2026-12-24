@@ -244,12 +244,13 @@ def _expense_held(rule: CommitmentRule, before, value) -> object | None:
     amount = max(rule.amount, before.amount)
     timing = max(
         (before, rule),
-        key=lambda v: value(SimpleNamespace(amount=amount, **{f: getattr(v, f) for f in TIMING_FIELDS})),
+        key=lambda v: value(SimpleNamespace(amount=amount, month_day=rule.month_day,
+                                              **{f: getattr(v, f) for f in TIMING_FIELDS})),
     )
     link = rule if rule.card_account_id is None else before
     return SimpleNamespace(
         id=rule.id, direction=rule.direction, label=rule.label, account_id=rule.account_id,
-        status=confirmed, amount=amount,
+        status=confirmed, amount=amount, month_day=rule.month_day,
         **{f: getattr(timing, f) for f in TIMING_FIELDS},
         card_account_id=link.card_account_id, card_link_source=link.card_link_source,
     )
@@ -258,7 +259,7 @@ def _expense_held(rule: CommitmentRule, before, value) -> object | None:
 def _version(rule: CommitmentRule, view) -> SimpleNamespace:
     return SimpleNamespace(
         id=rule.id, direction=rule.direction, label=rule.label, account_id=rule.account_id,
-        **{f: getattr(view, f) for f in HELD_FIELDS},
+        month_day=rule.month_day, **{f: getattr(view, f) for f in HELD_FIELDS},
     )
 
 

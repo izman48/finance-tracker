@@ -65,12 +65,11 @@ def next_repayment_date(setting: AccountSetting, from_date: date) -> date | None
         return d
     if cadence == "every_n_months":
         n = _interval_months(setting)
-        d = setting.repayment_anchor_date or from_date
-        guard = 0
-        while d < from_date and guard < 200:
-            d = _add_months(d, n)
-            guard += 1
-        return d
+        anchor = setting.repayment_anchor_date or from_date
+        payments = 0
+        while _add_months(anchor, payments * n) < from_date:
+            payments += 1
+        return _add_months(anchor, payments * n)
     return None
 
 

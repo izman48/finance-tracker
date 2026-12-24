@@ -29,7 +29,7 @@ from types import SimpleNamespace
 from sqlalchemy.orm import Session
 
 from app.models import CommitmentDirection, CommitmentRule, CommitmentStatus
-from app.services.analytics.cadence import _step_back, commitment_occurrences
+from app.services.analytics.cadence import occurrences_between
 from app.services.analytics.commitments import CommitmentMatcher, NO_COMMITMENTS, build_commitment_matcher
 from app.services.analytics.common import _d
 from app.services.analytics.spending import classify_purchase
@@ -95,6 +95,7 @@ def _cap(rule: CommitmentRule, unkept: list, start: date, today: date, linked: s
 def _before_claude(rule: CommitmentRule, unkept: list) -> SimpleNamespace:
     """The rule with every unkept Claude change to these fields reverted, newest first."""
     view = SimpleNamespace(id=rule.id, direction=rule.direction, ends_on=getattr(rule, "ends_on", None),
+                           month_day=rule.month_day,
                            **{f: getattr(rule, f) for f in _PLACE_FIELDS})
     fields = TARGETS["commitment"].fields
     for entry in reversed(unkept):
@@ -107,15 +108,6 @@ def _before_claude(rule: CommitmentRule, unkept: list) -> SimpleNamespace:
 
 
 def _due_so_far(version, start: date, today: date) -> list[date]:
-    """Instalment dates in [start, today]. The stored next date is usually
-    ahead, so step back past `start` first (lessons, #210)."""
-    if version.next_date is None:
-        return []
-    d, guard = version.next_date, 0
-    while d >= start and guard < 600:
-        d = _step_back(d, version.cadence, version.interval_days, version.interval_months)
-        guard += 1
-    walk = SimpleNamespace(next_date=d, cadence=version.cadence, interval_days=version.interval_days,
-                           interval_months=version.interval_months, ends_on=getattr(version, "ends_on", None))
-    return commitment_occurrences(walk, start, today)
-
+    """Instalment dates in [start, today], also those before the stored next
+    date, which is usually ahead (lessons, #210)."""
+    return [] if version.next_date is None else occurrences_between(version, start, today)

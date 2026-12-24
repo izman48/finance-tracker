@@ -103,7 +103,7 @@ class TestJWTTokens:
     def test_reset_token_not_accepted_as_access(self):
         """A password-reset token must not authenticate as an access token."""
         from fastapi import HTTPException
-        from jose import jwt
+        import jwt
         from datetime import datetime, timezone
         from app.core.config import get_settings
 
@@ -127,7 +127,7 @@ class TestJWTTokens:
     def test_typeless_legacy_token_rejected(self):
         """A token with no `typ` claim (e.g. pre-fix) is rejected as access."""
         from fastapi import HTTPException
-        from jose import jwt
+        import jwt
         from datetime import datetime, timezone
         from app.core.config import get_settings
 
@@ -176,7 +176,7 @@ class TestOAuthState:
 
     def test_expired_state_rejected(self):
         """An expired state token is rejected."""
-        from jose import jwt
+        import jwt
         from datetime import datetime, timezone
         from app.core.config import get_settings
 

@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-from jose import jwt
+import jwt
 
 from app.core.config import get_settings
 from app.models import OAuthAuthorizationCode, OAuthGrant
@@ -278,7 +278,7 @@ def test_code_exchange_issues_access_and_refresh_tokens(client):
     assert tokens["expires_in"] == 3600
     assert tokens["refresh_token"]
     assert set(tokens["scope"].split()) == {READ, WRITE}
-    claims = jwt.get_unverified_claims(tokens["access_token"])
+    claims = jwt.decode(tokens["access_token"], options={"verify_signature": False})
     assert claims["typ"] == "mcp_access" and claims["aud"] == RESOURCE
 
 
@@ -434,7 +434,7 @@ def test_rule_pack_with_the_write_scope(client):
 
 def test_token_for_another_audience_is_refused(client):
     _, _, tokens = _connect(client)
-    claims = jwt.get_unverified_claims(tokens["access_token"])
+    claims = jwt.decode(tokens["access_token"], options={"verify_signature": False})
     forged = jwt.encode({**claims, "aud": "https://elsewhere.example/mcp"}, settings.secret_key, algorithm="HS256")
     assert client.get("/api/v1/rules", headers=_bearer(forged)).status_code == 401
     assert client.get("/api/v1/oauth/token-info", headers=_bearer(forged)).status_code == 401

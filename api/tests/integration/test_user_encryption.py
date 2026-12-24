@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from jose import jwt
+import jwt
 from sqlalchemy import text
 
 from app.core import user_crypto

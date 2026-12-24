@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
-from jose import jwt
+import jwt
 
 from app.core import user_crypto
 from app.core.config import get_settings

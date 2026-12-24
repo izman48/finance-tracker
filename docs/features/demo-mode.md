@@ -67,5 +67,5 @@ insists it stays served.
 | 9 Bank sync | Sync POSTs are blocked; login while on still tries one (gap). |
 | 10 Home | Home is fully served. |
 | 11 UI routes | none of its own. |
-| 12 Tests | `ui/src/lib/sampleCoverage.test.ts`, `ui/src/lib/sampleAccount.test.ts`. |
+| 12 Tests | `ui/src/lib/sampleCoverage.test.ts`, `ui/src/lib/sampleAccount.test.ts`, `ui/src/lib/addMonths.test.ts` (month ends). |
 | 13 Docs | `REDESIGN_PLAN.md` has the history. |

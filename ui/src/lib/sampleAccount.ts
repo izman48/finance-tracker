@@ -10,6 +10,7 @@
  *  sampleAccount.test.ts guards the reconciliation (headline == sum of parts).
  */
 
+import { addMonths } from './addMonths'
 import {
   SAMPLE_BUDGETS_MONTHLY, sampleBudgetHistory, sampleBudgetList, sampleBudgetNudges, sampleBudgetProjection, type BudgetLedgerTx, type SampleScheduledBill,
 } from './sampleBudgets'
@@ -688,8 +689,7 @@ function decompositionResponse(months: number) {
   // two-thirds of the move was contributions, the rest growth.
   const delta = Math.min(months, 12) * 300
   const contributions = Math.round(delta * (2 / 3))
-  const start = new Date()
-  start.setMonth(start.getMonth() - months)
+  const start = addMonths(new Date(), -months)
   return {
     start_date: isoDate(start),
     end_date: isoDate(new Date()),
@@ -805,21 +805,15 @@ function projectionResponse(q: Record<string, any>) {
         spending_used: spendingUsed,
         budgets_monthly: source ? SAMPLE_BUDGETS_MONTHLY.toFixed(2) : null,
         budgets_fallback: source ? false : null,
-        sampled_months: [980, 1120, 1040, 1210, 1005, 1180].map((total, i) => {
-          const d = new Date()
-          d.setMonth(d.getMonth() - (6 - i))
-          return { month: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`, total: String(total) }
-        }),
+        sampled_months: [980, 1120, 1040, 1210, 1005, 1180].map((total, i) => (
+          { month: isoDate(addMonths(new Date(), i - 6)).slice(0, 7), total: String(total) }
+        )),
       }
     : null
   const monthly = derived ? round2(INCOME_MONTHLY - BILLS_MONTHLY - spendLeg - UNLINKED) : (Number(q.monthly_contribution) || 0) - UNLINKED
   const growth = Math.min(50, Math.max(-50, Number(q.annual_growth_pct) || 0)) / 100
   const r = Math.pow(1 + growth, 1 / 12) - 1
-  const addM = (m: number) => {
-    const d = new Date()
-    d.setMonth(d.getMonth() + m)
-    return isoDate(d)
-  }
+  const addM = (m: number) => isoDate(addMonths(new Date(), m))
   const round = (n: number) => Math.round(n * 100) / 100
   // Component model, mirroring the backend: bank cash held flat, surplus swept
   // into investments at the growth rate, each asset at its own assumed rate
@@ -953,11 +947,7 @@ function holdingsProjectionResponse(q: Record<string, any>) {
     id: a.id, name: a.name, asset_type: a.asset_type, value: a.value, growth: a.growth, monthly: a.monthly,
     valuations: assetValuations(a).map(({ date, value }) => ({ date, value })),
   }))
-  const monthDate = (m: number) => {
-    const d = new Date()
-    d.setMonth(d.getMonth() + m)
-    return isoDate(d)
-  }
+  const monthDate = (m: number) => isoDate(addMonths(new Date(), m))
   return sampleInvestmentGraph(holdings, months, q.holding_id ? String(q.holding_id) : null, monthDate, isoDate(new Date()))
 }
 

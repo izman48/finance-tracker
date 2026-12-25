@@ -304,14 +304,15 @@ def test_this_cycle_nets_off_the_instalments_the_forecast_schedules(w):
 
 
 def test_each_budget_nets_only_its_own_instalments(w):
-    """sec: £0 left with £50 due, and £100 left with nothing due, subtract
+    """sec: £0 left with bills due, and £100 left with nothing due, subtract
     £100 (per budget, never max(0, total left - total due))."""
     _weekly(w, label="SHOP CLUB", amount="25.00", category="Shopping", paid_days_ago=(23,), next_in=1)
-    w.create("Shopping", 120)    # £120 spent: nothing left, £50 due
+    w.create("Shopping", 120)    # £120 spent: nothing left, a bill or two due
     w.create("Groceries", 180)   # £80 spent: £100 left
     body = _forecast(w, "90")
     payday = date.fromisoformat(body["budget_projection"]["payday"])
-    assert _events(body, "SHOP CLUB", TODAY, payday - timedelta(days=1)) == Decimal("50.00")
+    # One bill before payday in a 28-day cycle, two in a longer one.
+    assert _events(body, "SHOP CLUB", TODAY, payday - timedelta(days=1)) in (Decimal("25.00"), Decimal("50.00"))
     assert _drops(body)[_eve(payday)] == Decimal("100")
 
 

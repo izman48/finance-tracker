@@ -15,7 +15,7 @@ from app.models import (
     User,
 )
 from app.services import analytics_service as svc
-from tests.clock import TODAY
+from tests.clock import CALENDAR_EDGE_DAYS, TODAY
 
 
 # --------------------------------------------------------------------------- #
@@ -362,13 +362,16 @@ class TestPerAccountOverdraft:
         assert self._breached(f) == {(str(acc.id), "zero")}
         assert f["account_breaches"][0]["floor"] == Decimal("0")
 
+    @pytest.mark.parametrize("day", CALENDAR_EDGE_DAYS, ids=str)
     @pytest.mark.parametrize("stored_limit", [Decimal("500"), Decimal("-500")])
-    def test_limit_sign_does_not_matter(self, db_session, stored_limit):
+    def test_limit_sign_does_not_matter(self, db_session, stored_limit, day, today_is):
+        today_is(day)
         user = _user(db_session)
         within = self._spending(db_session, user, "Within", "0", stored_limit)
         past = self._spending(db_session, user, "Past", "0", stored_limit)
-        self._expense(db_session, user, "400", 2, within, "Small")
-        self._expense(db_session, user, "600", 2, past, "Large")
+        # 3 days out: the next month's bill is at least 31 days away, past the horizon.
+        self._expense(db_session, user, "400", 3, within, "Small")
+        self._expense(db_session, user, "600", 3, past, "Large")
 
         f = svc.get_forecast(db_session, user, horizon="30")
         floors = {b["account_id"]: b["floor"] for b in f["account_breaches"]}

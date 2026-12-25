@@ -47,11 +47,11 @@ def test_with_no_pay_day_each_instalment_leaves_on_its_own_date(client, db_sessi
 
 def test_safe_to_spend_falls_by_the_instalment_before_payday(client, db_session):
     world = World(client, db_session)
-    _payday(world, days=40)
+    _payday(world, days=35)
     before = world.summary()
     world.plan(instalments_remaining=3)
     after = world.summary()
-    # Two instalments (12 and ~42 days out): only the first is before payday.
+    # Instalments 12 and at least 40 days out (28-day month): only the first is before payday.
     assert Decimal(str(before["safe_to_spend"])) - Decimal(str(after["safe_to_spend"])) == Decimal("102.50")
 
 

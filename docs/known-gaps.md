@@ -37,8 +37,6 @@ update the feature doc's touchpoints. Security-relevant items are marked 🔒.
   drifted to an earlier day before `commitment_rules.month_day` existed stays
   on that day until its date (or its loan) is edited: nothing recorded the
   original day.
-- Some API tests depend on today's date and fail on 31 January, 28 February
-  and 30 March (seen with a moved clock in 2027), so CI can't pass on those days.
 - Sharing a rule pack drops `counts_as`. The rules UI can't edit a rule's
   pattern, category or counts_as.
 - `bankingAPI.disconnectBank` and `assetsAPI.removeValuation` exist but

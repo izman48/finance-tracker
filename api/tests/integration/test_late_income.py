@@ -10,7 +10,7 @@ the next expected date. A late payment adds nothing to the balance line,
 safe-to-spend, savable or the Wealth projections; it is listed in the
 forecast's `late_income` and flagged on the commitment.
 """
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -48,7 +48,9 @@ class World:
         finally:
             user_crypto.current_dek.reset(token)
 
-    def income(self, next_date, *, created_days_ago=120):
+    def income(self, next_date, *, created_days_ago=120, today=TODAY):
+        """`today`: the test's day. The created date counts back from it, never
+        from the real clock, which would pass a pinned day by in time."""
         def make():
             rule = CommitmentRule(
                 user_id=self.user.id, direction="income", label="Income A", amount=Decimal("1000.00"),
@@ -60,7 +62,7 @@ class World:
             return rule.id
         rule_id = self.as_user(make)
         self.db.execute(text("UPDATE commitment_rules SET created_at = :t WHERE id = :id"),
-                        {"t": datetime.now(timezone.utc) - timedelta(days=created_days_ago), "id": rule_id.hex})
+                        {"t": datetime.combine(today, time(12), timezone.utc) - timedelta(days=created_days_ago), "id": rule_id.hex})
         self.db.commit()
         return rule_id
 
@@ -90,7 +92,7 @@ def test_missed_income_is_flagged_late_on_the_commitment_and_in_the_forecast(cli
     today = today_is(MID_MONTH)
     w = World(client, db_session)
     expected = today - timedelta(days=10)
-    w.income(expected)
+    w.income(expected, today=today)
     row = w.commitments()["Income A"]
     assert row["late"] is True and row["expected_date"] == expected.isoformat()
     assert w.forecast()["late_income"] == [
@@ -119,7 +121,7 @@ def test_a_sync_rolling_next_date_forward_does_not_hide_it(client, db_session, t
     today = today_is(MID_MONTH)
     w = World(client, db_session)
     expected = today - timedelta(days=10)
-    w.income(expected)
+    w.income(expected, today=today)
     w.commitments()  # runs sync_suggestions, which advances a past next_date
     rule = w.as_user(lambda: db_session.query(CommitmentRule).one())
     assert rule.next_date > today  # the trap: next_date is in the future now

@@ -33,6 +33,12 @@ update the feature doc's touchpoints. Security-relevant items are marked 🔒.
 
 ## Behaviour
 
+- Monthly dates on the 29th to 31st drift, because each date is stepped from
+  the one before (`cadence._step`, `liabilities.amortise`) and not from the
+  original day. After a shorter month a bill due on the 31st shows on the 28th
+  or 30th, and a loan's payment counts as made a day or more early. When today
+  is 31 December this fails two tests in `test_plan.py` and one in
+  `test_liabilities_api.py`, so CI can't pass that day.
 - Sharing a rule pack drops `counts_as`. The rules UI can't edit a rule's
   pattern, category or counts_as.
 - `bankingAPI.disconnectBank` and `assetsAPI.removeValuation` exist but

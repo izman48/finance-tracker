@@ -92,6 +92,8 @@ Skipping the rebuild silently runs stale tests (the count won't change). CI
 always builds fresh, so this only bites locally.
 The suite runs in parallel (`pytest -n auto`, pytest-xdist) on in-memory
 SQLite, one database per worker process, so it needs no Postgres container.
+CI splits it over three jobs (`TEST_SHARD=<index>/<total>`, `tests/shard.py`);
+unset, as locally, everything runs.
 Test ids must be the same in every worker: no `uuid4()` or set iteration in
 `parametrize` arguments. conftest lowers bcrypt/Argon2id cost for speed;
 `tests/unit/test_kdf_cost.py` pins the production parameters.

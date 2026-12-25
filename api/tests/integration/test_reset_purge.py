@@ -10,7 +10,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 
 import pytest
-from jose import jwt
+import jwt
 from sqlalchemy import Column, ForeignKey, MetaData, Table, Uuid, func, select
 
 from app.core import user_crypto

@@ -16,8 +16,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Callable
 
+import jwt
 from fastapi import Depends, HTTPException, status
-from jose import JWTError, jwt
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -120,7 +120,7 @@ def decode_mcp_access_token(token: str) -> McpTokenClaims:
             resource=p["aud"],
             expires_at=int(p["exp"]),
         )
-    except (JWTError, KeyError, ValueError, TypeError) as exc:
+    except (jwt.PyJWTError, KeyError, ValueError, TypeError) as exc:
         raise InvalidMcpToken("invalid MCP access token") from exc
 
 
@@ -144,8 +144,8 @@ def resolve_mcp_access(db: Session, token: str) -> tuple[User, McpTokenClaims]:
 def _is_mcp_token(token: str) -> bool:
     # Only picks the verification path; both paths verify fully.
     try:
-        return jwt.get_unverified_claims(token).get("typ") == MCP_ACCESS_TOKEN_TYPE
-    except JWTError:
+        return jwt.decode(token, options={"verify_signature": False}).get("typ") == MCP_ACCESS_TOKEN_TYPE
+    except jwt.PyJWTError:
         return False
 
 

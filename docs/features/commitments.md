@@ -55,7 +55,9 @@ uses it: the transactions list and search (`is_commitment`,
 `exclude_commitments`), the Spending lenses, drill-down, trend and money-out
 composition, budget spend and pace, a commitment's category (also matched
 at its before-Claude amount while a Claude change is unkept), Plan's paid
-list, paid-back views and candidates, and planned-event matching. Income
+list, paid-back views and candidates, and planned-event
+matching (which also uses the before-Claude version of a bill while a Claude
+change to it is unkept; see planned-events.md, T-20-1a). Income
 lateness and Plan's money in use the same keys (`rule_match_keys`) with
 their own tighter amount check (max(GBP 1, 2%), plus split payments). A
 refund is a credit, so it never pays an expense commitment. A one-off outside the tolerance counts as

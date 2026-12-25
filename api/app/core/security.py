@@ -3,10 +3,10 @@ from typing import Annotated
 import secrets
 import uuid
 
+import jwt
 from cryptography.fernet import InvalidToken
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
-from jose import JWTError, jwt
 from passlib.context import CryptContext
 from sqlalchemy.orm import Session
 
@@ -90,7 +90,7 @@ def decode_access_token(token: str) -> TokenData:
                 headers={"WWW-Authenticate": "Bearer"},
             )
         return TokenData(user_id=uuid.UUID(user_id), session_version=session_version)
-    except JWTError:
+    except jwt.PyJWTError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token",
@@ -131,7 +131,7 @@ async def set_session_dek(request: Request) -> None:
         is_mcp = typ == MCP_ACCESS_TOKEN_TYPE and payload.get("aud") == settings.mcp_resource_url
         if wrapped and (typ == ACCESS_TOKEN_TYPE or is_mcp):
             current_dek.set(unwrap_session_dek(wrapped))
-    except (JWTError, InvalidToken):
+    except (jwt.PyJWTError, InvalidToken):
         pass  # bad/expired token: auth itself will reject where it matters
 
 
@@ -169,7 +169,7 @@ def verify_oauth_state(state: str) -> tuple[str, bytes | None]:
     """
     try:
         payload = jwt.decode(state, settings.secret_key, algorithms=[settings.algorithm])
-    except JWTError as exc:
+    except jwt.PyJWTError as exc:
         raise ValueError("Invalid or expired OAuth state") from exc
 
     if payload.get("typ") != "oauth_state":
@@ -222,7 +222,7 @@ def verify_password_reset_token(token: str, db: Session) -> User:
     """
     try:
         payload = jwt.decode(token, settings.secret_key, algorithms=[settings.algorithm])
-    except JWTError as exc:
+    except jwt.PyJWTError as exc:
         raise ValueError("Invalid or expired reset link") from exc
 
     if payload.get("typ") != "pwd_reset":

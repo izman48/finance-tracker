@@ -138,7 +138,7 @@ class TestCommitmentsEndpoint:
         from datetime import datetime, timedelta, timezone
         from decimal import Decimal
 
-        from jose import jwt
+        import jwt
 
         from app.core import user_crypto
         from app.core.config import get_settings

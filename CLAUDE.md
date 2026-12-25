@@ -157,6 +157,13 @@ status to look at: it passes only if every job passed or, on a PR, was
 skipped as unaffected. A new job must be added to its `needs`
 (check_workflows.py enforces this).
 
+**Waiting for CI or a deploy** (instead of `sleep` loops or `gh run watch`):
+```bash
+scripts/wait-ci.sh pr 123     # the PR's current head; exits at the first failure
+scripts/wait-ci.sh deploy     # origin/main's deploy, matched by commit
+```
+Agents: run it in the background and carry on with other work.
+
 **Visual / mobile check** (dev server must be running):
 ```bash
 cd ui && node scripts/visual-check.mjs   # screenshots every page × 4 viewports

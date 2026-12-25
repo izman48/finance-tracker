@@ -140,6 +140,22 @@ def sync(liability: Liability, rule: CommitmentRule, today: date) -> None:
         rule.label = commitment_label(liability)
 
 
+def is_skipped_ahead(db: Session, user_id: uuid.UUID, commitment_id: uuid.UUID, today: date) -> bool:
+    """This loan bill already sits past the loan's next payment, because the
+    user skipped that one. Skipping another would hide a payment nothing says
+    was made."""
+    liability = (
+        db.query(Liability)
+        .filter(Liability.linked_commitment_id == commitment_id, Liability.user_id == user_id)
+        .first()
+    )
+    rule = linked_rule(db, liability) if liability is not None else None
+    if liability is None or rule is None:
+        return False
+    due = derived_figures(liability, today, linked=True)["next_payment_date"]
+    return due is not None and rule.next_date > due
+
+
 def commitment_label(liability: Liability) -> str:
     """A bill the liability creates: the lender, or "{lender} mortgage
     payment" for a mortgage (ux T-12-1)."""

@@ -26,7 +26,7 @@ from app.models import (
 
 from app.services.linked_commitments import check as check_linked, linked_commitment_ids
 
-from .cadence import _cadence_from_interval, _step, commitment_occurrences, index_on_or_after, nth_date
+from .cadence import _cadence_from_interval, _step, commitment_occurrences, index_on_or_after, nth_date, occurrences_between
 from .card_links import link_card_commitments
 from .common import _d, _load, _today, detect_internal_transfers, is_card_settlement, resolve_roles
 
@@ -556,7 +556,9 @@ def _is_repayment(cand: dict, rule: CommitmentRule) -> bool:
     )
     if not same_terms:
         return False
-    for d in commitment_occurrences(rule, cand["next_date"] - timedelta(days=40), cand["next_date"] + timedelta(days=40)):
+    # Dates before its next one too: a payment skipped because it was made
+    # early is still this loan's.
+    for d in occurrences_between(rule, cand["next_date"] - timedelta(days=40), cand["next_date"] + timedelta(days=40)):
         if abs((d - cand["next_date"]).days) <= _REPAYMENT_DAY_TOLERANCE:
             return True
     return False

@@ -35,6 +35,10 @@ MORTGAGE_DETAIL = {
     "code": "linked_to_liability",
     "message": "This payment follows your mortgage. Change it on Wealth, under Loans and finance.",
 }
+ALREADY_SKIPPED_DETAIL = {
+    "code": "linked_to_liability",
+    "message": "You have already skipped the next payment. Change the rest on Wealth, under Loans and finance.",
+}
 HOLDING_DETAIL = {
     "code": "linked_to_holding",
     "message": "This payment follows your investment. Change it on Wealth, under Investments.",

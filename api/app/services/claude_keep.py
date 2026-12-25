@@ -219,9 +219,9 @@ def held_back(rule: CommitmentRule, rows: list[AuditEntry], value) -> object | N
     return _version(rule, before)
 
 
-def _lands_later(rule, before) -> bool:
-    """Claude's version of an income pays later than before-Claude did."""
-    return rule.next_date is not None and before.next_date is not None and rule.next_date > before.next_date
+def _lands_later(version, other) -> bool:
+    """`version` next lands on a later date than `other`."""
+    return version.next_date is not None and other.next_date is not None and version.next_date > other.next_date
 
 
 TIMING_FIELDS = ("next_date", "cadence", "interval_days", "interval_months")
@@ -233,7 +233,9 @@ def _expense_held(rule: CommitmentRule, before, value) -> object | None:
 
     - status: counted if confirmed now or before Claude;
     - amount: the higher;
-    - when and how often: whichever of the two schedules moves more money;
+    - when and how often: whichever of the two schedules moves more money,
+      and on a tie the one that leaves sooner (before-Claude if the dates
+      match too), so a dip in the forecast is never hidden;
     - card link: none if it has none now (both then count), else the link
       from before Claude while Claude's link is pending."""
     confirmed = CommitmentStatus.CONFIRMED.value
@@ -242,11 +244,14 @@ def _expense_held(rule: CommitmentRule, before, value) -> object | None:
     if all(getattr(before, f) == getattr(rule, f) for f in HELD_FIELDS):
         return rule
     amount = max(rule.amount, before.amount)
-    timing = max(
-        (before, rule),
-        key=lambda v: value(SimpleNamespace(amount=amount, month_day=rule.month_day,
-                                              **{f: getattr(v, f) for f in TIMING_FIELDS})),
-    )
+
+    def worth(version) -> Decimal:
+        return value(SimpleNamespace(
+            amount=amount, month_day=rule.month_day, **{f: getattr(version, f) for f in TIMING_FIELDS}))
+
+    now_worth, before_worth = worth(rule), worth(before)
+    tie_goes_to_now = now_worth == before_worth and _lands_later(before, rule)
+    timing = rule if now_worth > before_worth or tie_goes_to_now else before
     link = rule if rule.card_account_id is None else before
     return SimpleNamespace(
         id=rule.id, direction=rule.direction, label=rule.label, account_id=rule.account_id,

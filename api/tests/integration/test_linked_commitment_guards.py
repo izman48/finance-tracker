@@ -128,6 +128,34 @@ def test_skipping_a_linked_payment_moves_only_that_payment(world):
     assert after["current_balance"] == loan["current_balance"]
 
 
+def test_only_one_loan_payment_can_be_skipped_ahead(world):
+    """Two in a row would hide a payment nothing says was made."""
+    bill = world.linked_bill()
+    skip = f"{API}/analytics/commitments/{bill}/skip"
+    assert world.client.post(skip, headers=_bearer(world.web)).status_code == 200
+    before = world.snapshot(bill)
+    res = world.client.post(skip, headers=_bearer(world.web))
+    assert (res.status_code, res.json()["detail"]["code"]) == (409, "linked_to_liability")
+    assert world.snapshot(bill) == before
+
+
+def test_detection_does_not_suggest_a_skipped_loan_payment(world):
+    bill = world.linked_bill()
+    assert world.client.post(f"{API}/analytics/commitments/{bill}/skip", headers=_bearer(world.web)).status_code == 200
+    with world.as_user():
+        account = _account(world.db, world.user.id, name="Current")
+        for months_back in (3, 2, 1):
+            when = _add_months(NEXT, -months_back)
+            world.db.add(Transaction(
+                account_id=account.id, external_id=f"tx-paid-{months_back}", transaction_type="debit",
+                amount=Decimal("200.00"), description="EXAMPLE BANK LOAN",
+                transaction_date=datetime(when.year, when.month, when.day, tzinfo=timezone.utc),
+            ))
+        world.db.commit()
+    rules = world.client.get(f"{API}/analytics/commitments", headers=_bearer(world.web)).json()
+    assert [r["label"] for r in rules if r["status"] == "suggested"] == []
+
+
 def test_claude_cannot_skip_a_linked_payment(world):
     bill = world.linked_bill()
     before = world.snapshot(bill)

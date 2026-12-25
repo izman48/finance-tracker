@@ -109,6 +109,34 @@ def test_moving_a_bill_earlier_applies_at_once(client, db_session):
     assert w.commitment(w.bill)["keep"] is None
 
 
+def test_a_bill_moved_earlier_is_forecast_on_its_new_date(client, db_session):
+    """Both dates fall in the window, so they move the same money. The tie goes
+    to the earlier date: the old one would hide the dip until it lands."""
+    w = World(client, db_session)
+    earlier = (TODAY + timedelta(days=2)).isoformat()
+    w.claude_update(w.bill, next_date=earlier)
+    assert _forecast_dates(w, w.bill)[0] == earlier
+
+
+def test_a_bill_moved_later_is_forecast_on_its_old_date_until_kept(client, db_session):
+    w = World(client, db_session)
+    old = w.commitment(w.bill)["next_date"]
+    later = (TODAY + timedelta(days=8)).isoformat()
+    audit_id = w.claude_update(w.bill, next_date=later)
+    assert _forecast_dates(w, w.bill)[0] == old
+    assert w.keep(audit_id).status_code == 200
+    assert _forecast_dates(w, w.bill)[0] == later
+
+
+def _forecast_dates(w, commitment_id) -> list[str]:
+    res = w.client.get(f"{API}/analytics/forecast", params={"horizon": "30"}, headers=_bearer(w.web))
+    assert res.status_code == 200, res.text
+    return [
+        day["date"] for day in res.json()["timeline"] for event in day["events"]
+        if event["commitment_id"] == str(commitment_id)
+    ]
+
+
 def test_confirming_a_suggested_bill_applies_at_once(client, db_session):
     w = World(client, db_session)
     gym = w.rule("Gym", "100.00", TODAY + timedelta(days=3), direction="expense", status="suggested")

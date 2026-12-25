@@ -59,7 +59,7 @@ from app.schemas import (
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
-from app.services import analytics_service, engine_check
+from app.services import analytics_service, engine_check, liability_links
 from app.services.analytics import card_links, card_payments
 from app.services.claude_keep import (
     PENDING, applied_dismissals, claude_rows, commitment_keep, held_values, keep_kind, pending_ids, record_user_edit,
@@ -69,7 +69,7 @@ from app.services.analytics.repayment_warnings import card_warnings
 from app.services.analytics.planned_matching import planned_states
 from app.services.commitment_category import commitment_categories
 from app.services.linked_commitments import (
-    LinkedCommitmentEdit, linked_commitments, refuse_linked_edit, refuse_linked_skip,
+    ALREADY_SKIPPED_DETAIL, LinkedCommitmentEdit, linked_commitments, refuse_linked_edit, refuse_linked_skip,
 )
 from app.services.analytics.late_income import late_incomes
 from app.services.planning_writes import claude_markers
@@ -448,11 +448,15 @@ def skip_commitment(
     current_user: CurrentUser,
     db: Annotated[Session, Depends(get_db)],
 ) -> CommitmentRule:
-    """Skip the next occurrence (e.g. paid early) — advances it one cadence step."""
+    """Skip the next occurrence (e.g. paid early) — advances it one cadence step.
+    A loan's payment can be skipped one ahead."""
     try:
-        refuse_linked_skip(db, current_user.id, uuid.UUID(commitment_id))
+        cid = uuid.UUID(commitment_id)
     except ValueError:
-        pass  # not an id: skip_commitment answers 404
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Commitment not found") from None
+    refuse_linked_skip(db, current_user.id, cid)
+    if liability_links.is_skipped_ahead(db, current_user.id, cid, _today()):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=ALREADY_SKIPPED_DETAIL)
     rule = analytics_service.skip_commitment(db, current_user, commitment_id)
     if not rule:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Commitment not found")

@@ -75,7 +75,8 @@ status and `card_account_id` (`services/linked_commitments.py`). Renaming
 stays open, and so does the user's Skip: a payment made early leaves the
 forecast and safe to spend while the loan's balance, schedule and `ends_on` stay as they
 are. (Saving the loan on Wealth sets the next date from its schedule again, which
-undoes a skip.) A linked repayment is never tied to a card: `link_card_commitments`
+undoes a skip.) Only the loan's next payment can be skipped; a second Skip
+before it falls due is 409. A linked repayment is never tied to a card: `link_card_commitments`
 skips it (a lender named "American Express" is not an Amex repayment) and
 `_card_ties` ignores any stored link, so a card's repayment can never replace
 it in safe-to-spend. The list marks such rows `linked_liability: true`.

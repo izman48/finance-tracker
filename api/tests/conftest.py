@@ -23,6 +23,7 @@ import sys as _sys
 
 from app.services.analytics import common as _common
 from tests.clock import TODAY as _RUN_TODAY
+from tests import shard as _shard
 
 # One "today" for the whole run (T-08-27): test modules build dates from
 # tests.clock.TODAY at import, so the app's `_today` returns that same day
@@ -57,6 +58,10 @@ engine = create_engine(
     poolclass=StaticPool,
 )
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+
+def pytest_collection_modifyitems(config, items):
+    _shard.deselect(config, items)
 
 
 @pytest.fixture

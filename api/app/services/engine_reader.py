@@ -14,7 +14,8 @@ Some things the old tables hold cannot be carried across yet. Each one is
 listed in `left_out`, in plain words, so a comparison can say what it did
 not cover. Two losses cannot be seen from the data and so cannot be listed:
 
-- a bill on the 31st that has already drifted to the 28th stays on the 28th;
+- a bill on the 31st that drifted to the 28th before `month_day` was kept
+  stays on the 28th;
 - pressing Skip on a bill moved its next date on, and nothing records that,
   so the payment that was skipped looks like one that was missed.
 
@@ -30,7 +31,7 @@ from types import SimpleNamespace
 from sqlalchemy.orm import Session
 
 from app.engine import things
-from app.engine.plans import add_months
+from app.core.basics import _add_months
 from app.models import (
     Account, AccountRole, AuditEntry, CommitmentRule, CommitmentStatus, PlannedItem, Transaction,
 )
@@ -123,7 +124,7 @@ def _accepted_rules(db: Session, user, left_out: list[str]) -> list:
             label = before_claude_label(rule, claude[rule.id])
             if label != rule.label or any(getattr(rule, f) != v for f, v in vars(before).items()):
                 fields = {f: getattr(rule, f) for f in ("id", "direction", "match_key", "account_id", "is_payday",
-                                                        "created_at", "skipped_through")}
+                                                        "created_at", "skipped_through", "month_day")}
                 view = SimpleNamespace(**fields, **vars(before), label=label)
                 left_out.append(f"{label}: Claude's change to it, until you accept it")
         if view.status == CommitmentStatus.CONFIRMED.value:
@@ -241,7 +242,7 @@ def _earlier_dates(rule, repeat: things.Repeat) -> list[date]:
     out: list[date] = []
     for n in range(1, 600):
         d = (
-            add_months(rule.next_date, -n * repeat.every) if repeat.unit == "months"
+            _add_months(rule.next_date, -n * repeat.every, rule.month_day) if repeat.unit == "months"
             else rule.next_date - timedelta(days=n * repeat.every)
         )
         if d < made:

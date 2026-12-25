@@ -99,7 +99,7 @@ PLAINTEXT: dict[str, dict[str, tuple[str, ...]]] = {
     "counts": {
         "assets": ("assumed_growth_pct",),
         "card_plans": ("instalments_remaining",),
-        "commitment_rules": ("interval_days", "interval_months"),
+        "commitment_rules": ("interval_days", "interval_months", "month_day"),
         "planned_items": ("interval_days", "interval_months", "installments"),
     },
     "bank_refs": {

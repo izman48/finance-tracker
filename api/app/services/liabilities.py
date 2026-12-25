@@ -87,10 +87,12 @@ def period_rate(apr_pct: Decimal, cadence: str = "monthly") -> Decimal:
     return (1 + apr_pct / 100) ** (Decimal(1) / PERIODS_PER_YEAR[cadence]) - 1
 
 
-def payment_date(start: date, cadence: str, n: int) -> date:
-    """The n-th payment date counting from `start` (n = 0 is `start`)."""
+def payment_date(start: date, cadence: str, n: int, month_day: int | None = None) -> date:
+    """The n-th payment date counting from `start` (n = 0 is `start`).
+    `month_day`: the day of the month to keep, if `start` may be a date a
+    short month cut."""
     if cadence == "monthly":
-        return _add_months(start, n)
+        return _add_months(start, n, month_day)
     return start + timedelta(weeks=_WEEKS_PER_STEP[cadence] * n)
 
 
@@ -108,9 +110,12 @@ def first_payment_after(start: date, cadence: str, balance_as_of: date) -> date:
 
 
 def amortise(
-    balance: Decimal, apr_pct: Decimal, payment: Decimal, first_payment: date, cadence: str = "monthly"
+    balance: Decimal, apr_pct: Decimal, payment: Decimal, first_payment: date, cadence: str = "monthly",
+    month_day: int | None = None,
 ) -> Schedule:
-    """Schedule from `balance` until it reaches zero.
+    """Schedule from `balance` until it reaches zero. `month_day` is the day
+    the loan is paid on (its start date's), which `first_payment` may have
+    lost to a short month.
 
     Raises PaymentTooLow when the payment doesn't cover the first period's
     interest or the balance isn't cleared within MAX_SCHEDULE_YEARS.
@@ -126,10 +131,18 @@ def amortise(
         interest = _interest(remaining, rate)
         paid = min(payment, remaining + interest)
         remaining = remaining + interest - paid
-        rows.append(ScheduleRow(payment_date(first_payment, cadence, n), interest, paid, remaining))
+        rows.append(ScheduleRow(payment_date(first_payment, cadence, n, month_day), interest, paid, remaining))
         if remaining == 0:
             return Schedule(rows)
     raise PaymentTooLow(first_interest, payment)
+
+
+def _schedule_from(liability: Liability, balance: Decimal, first_payment: date) -> Schedule:
+    """The liability's schedule for `balance`, on its start date's day."""
+    return amortise(
+        balance, liability.apr, liability.payment or Decimal(0), first_payment, liability.cadence,
+        liability.start_date.day,
+    )
 
 
 def _interest(balance: Decimal, rate: Decimal) -> Decimal:
@@ -174,10 +187,10 @@ def remaining_schedule(
     try:
         if not linked:
             first = next_payment_on(liability.start_date, liability.cadence, liability.balance_as_of, today)
-            rows = amortise(liability.balance, liability.apr, payment, first, liability.cadence).rows
+            rows = _schedule_from(liability, liability.balance, first).rows
             return liability.balance, rows
         first = first_payment_after(liability.start_date, liability.cadence, liability.balance_as_of)
-        rows = amortise(liability.balance, liability.apr, payment, first, liability.cadence).rows
+        rows = _schedule_from(liability, liability.balance, first).rows
     except PaymentTooLow:
         return None
     past = [r for r in rows if r.due_date < today]
@@ -207,7 +220,7 @@ def derived_figures(liability: Liability, today: date, linked: bool) -> dict:
     if schedule is None:
         return figures
     balance, rows = schedule
-    final = rows[-1].due_date if rows else _final_payment(liability, liability.payment or Decimal(0))
+    final = rows[-1].due_date if rows else _final_payment(liability)
     return figures | {
         "current_balance": balance,
         "next_payment_date": rows[0].due_date if rows else None,
@@ -219,10 +232,10 @@ def derived_figures(liability: Liability, today: date, linked: bool) -> dict:
     }
 
 
-def _final_payment(liability: Liability, payment: Decimal) -> date:
+def _final_payment(liability: Liability) -> date:
     """The last scheduled payment of a linked liability (already paid off)."""
     first = first_payment_after(liability.start_date, liability.cadence, liability.balance_as_of)
-    return amortise(liability.balance, liability.apr, payment, first, liability.cadence).payoff_date
+    return _schedule_from(liability, liability.balance, first).payoff_date
 
 
 def owed_on(liability: Liability, today: date, day: date, linked: bool) -> Decimal:
@@ -262,7 +275,7 @@ def overpayment(liability: Liability, today: date, linked: bool, lump_sum: Decim
     if lump_sum > settlement:
         raise ValueError(f"The lump sum can be at most the settlement figure, £{settlement}.")
     left = balance - lump_sum
-    after = amortise(left, liability.apr, liability.payment, rows[0].due_date, liability.cadence).rows if left > 0 else []
+    after = _schedule_from(liability, left, rows[0].due_date).rows if left > 0 else []
     interest_before = sum((r.interest for r in rows), Decimal("0.00"))
     # Clearing the loan today: anything above the balance is the settlement
     # interest, paid rather than saved (eng-a on #191).

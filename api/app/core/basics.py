@@ -25,9 +25,21 @@ def _d(value) -> Decimal:
     return Decimal(str(value or 0))
 
 
-def _add_months(d: date, months: int) -> date:
+def _add_months(d: date, months: int, month_day: int | None = None) -> date:
+    """`d` moved by whole months; a day the month doesn't have becomes its
+    last one. Count from the first date, not from the one before, or a 31st
+    becomes a 28th for good after February.
+
+    `month_day` is the day `d` was meant for, when `d` may itself have been
+    cut short (28 Feb for the 31st). It is ignored unless `d` is the last day
+    of its month and the day is later, so a stale one changes nothing."""
+    if month_day is None or month_day <= d.day or d.day != _days_in(d.year, d.month):
+        month_day = d.day
     month_index = d.month - 1 + months
     year = d.year + month_index // 12
     month = month_index % 12 + 1
-    day = min(d.day, calendar.monthrange(year, month)[1])
-    return date(year, month, day)
+    return date(year, month, min(month_day, _days_in(year, month)))
+
+
+def _days_in(year: int, month: int) -> int:
+    return calendar.monthrange(year, month)[1]

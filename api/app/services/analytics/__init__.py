@@ -52,6 +52,7 @@ from .repayments import (  # noqa: F401
     next_repayment_date,
     repayment_amount,
     repayment_events,
+    skip_next_repayment,
 )
 from .spending import (  # noqa: F401
     _month_key,
@@ -107,6 +108,7 @@ __all__ = [
     "next_repayment_date",
     "repayment_amount",
     "repayment_events",
+    "skip_next_repayment",
     # spending
     "_month_key",
     "classify_noise",

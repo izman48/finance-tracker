@@ -93,7 +93,7 @@ PLAINTEXT: dict[str, dict[str, tuple[str, ...]]] = {
         "account_settings": (
             "overdraft_limit", "repayment_cadence", "repayment_interval_months", "repayment_day",
             "repayment_anchor_date", "repayment_strategy", "repayment_fixed_amount", "repayment_installments",
-            "instalment_card",
+            "instalment_card", "repayment_skipped_through",
         ),
     },
     "counts": {

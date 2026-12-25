@@ -80,6 +80,9 @@ class AccountSetting(Base):
     )
     # For the `installments` strategy: number of payments to clear the balance.
     repayment_installments: Mapped[int | None] = mapped_column(nullable=True)
+    # The user skipped the repayments due up to this date (e.g. paid early), so
+    # the schedule starts after it. Cleared when the schedule is changed.
+    repayment_skipped_through: Mapped[date | None] = mapped_column(Date, nullable=True)
     pay_from_account_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True
     )

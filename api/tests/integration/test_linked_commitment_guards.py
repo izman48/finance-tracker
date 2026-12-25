@@ -1,12 +1,13 @@
 """A loan's linked commitment can only change through the loan (T-10-8b;
 sec T-10-8).
 
-The liability is the source of truth for its repayment. The user's web PATCH
-and skip, mark-as-recurring, Claude's `update_commitment` and
+The liability is the source of truth for its repayment. The user's web PATCH,
+mark-as-recurring, Claude's `update_commitment` and
 `dismiss_commitment`, and undoing an earlier Claude change all return 409
 "edit the loan" for amount, cadence, next date and status, and write
 nothing. An injected Claude must not be able to dismiss a loan repayment and
-raise safe-to-spend. Renaming the bill is still allowed. `sync_suggestions`
+raise safe-to-spend. Renaming the bill is still allowed, and so is the user
+skipping one payment they made early. `sync_suggestions`
 never suggests the repayment's payments again, and Claude's summary carries
 liabilities only as one total (sec on #177).
 
@@ -113,11 +114,25 @@ def test_an_unlinked_commitment_is_edited_as_before(world):
     assert world.rule(bill).amount == Decimal("35.00")
 
 
-def test_skipping_a_linked_payment_is_409(world):
+def test_skipping_a_linked_payment_moves_only_that_payment(world):
+    """Paid early: this payment drops out, later ones and the loan stay."""
+    loan = world.loan()
+    bill = uuid.UUID(loan["linked_commitment"]["id"])
+    ends_on = world.rule(bill).ends_on
+    res = world.client.post(f"{API}/analytics/commitments/{bill}/skip", headers=_bearer(world.web))
+    assert res.status_code == 200, res.text
+    rule = world.rule(bill)
+    assert (rule.next_date, rule.amount, rule.status) == (_add_months(NEXT, 1), Decimal("200.00"), "confirmed")
+    assert rule.ends_on == ends_on
+    after = world.client.get(f"{API}/liabilities/{loan['id']}", headers=_bearer(world.web)).json()
+    assert after["current_balance"] == loan["current_balance"]
+
+
+def test_claude_cannot_skip_a_linked_payment(world):
     bill = world.linked_bill()
     before = world.snapshot(bill)
-    res = world.client.post(f"{API}/analytics/commitments/{bill}/skip", headers=_bearer(world.web))
-    assert res.status_code == 409
+    res = world.client.post(f"{API}/analytics/commitments/{bill}/skip", headers=_bearer(world.mcp))
+    assert res.status_code in (401, 403)
     assert world.snapshot(bill) == before
 
 

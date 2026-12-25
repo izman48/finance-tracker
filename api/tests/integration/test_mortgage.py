@@ -168,10 +168,12 @@ def test_a_web_edit_of_the_mortgage_payment_is_409(world, change):
     assert world.snapshot(bill) == before
 
 
-def test_skipping_the_mortgage_payment_is_409(world):
+def test_one_mortgage_payment_can_be_skipped(world):
     bill = _bill(world)
+    before = world.rule(bill).next_date
     res = world.client.post(f"{API}/analytics/commitments/{bill}/skip", headers=_bearer(world.web))
-    assert (res.status_code, res.json()["detail"]) == (409, FOLLOWS)
+    assert res.status_code == 200, res.text
+    assert world.rule(bill).next_date > before
 
 
 @pytest.mark.parametrize("dry_run", [True, False])

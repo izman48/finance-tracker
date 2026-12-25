@@ -5,7 +5,8 @@ import { CommitmentKeep } from '../components/changes/KeepControls'
 import { useRowActions } from '../hooks/useRowActions'
 import { canKeep, countsInListTotal, keepMovesSafeToSpend, keepToast, postEach } from '../lib/keep'
 import { withTimeout } from '../lib/forecastLoad'
-import { Link, useLocation, useNavigate } from 'react-router-dom'
+import axios from 'axios'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { useToast } from '../components/ui/Toast'
 import { linkedChip, linkedEditMessage } from '../lib/liabilities'
 import { analyticsAPI, auditAPI } from '../services/api'
@@ -15,7 +16,7 @@ import { cadenceLabel, isYearly, monthlyEquivalent } from '../lib/cadence'
 import { isRegularPlanned, plannedMonthly, plannedPerPayment } from '../lib/planned'
 import { CARD_OVERLAP_ANCHOR, canBeCardPayment, firstOverlapId } from '../lib/cardPayment'
 import CardPaymentToggle from '../components/CardPaymentToggle'
-import { billPartsLine, cardBillLabel } from '../lib/cardBill'
+import CardRepaymentRow from '../components/cashflow/CardRepaymentRow'
 import AddCommitmentModal from '../components/AddCommitmentModal'
 import EditCommitmentModal from '../components/EditCommitmentModal'
 import PlannedItems from '../components/PlannedItems'
@@ -120,8 +121,8 @@ export default function CommitmentsPage() {
   }, [load])
 
   // A bill that carries a loan's repayment or an investment's contribution
-  // changes only on Wealth: the API
-  // answers 409 and the toast says where to go (ux B.5).
+  // changes only on Wealth: the API answers 409 and the toast says where to go
+  // (ux B.5). Skipping one loan payment is allowed.
   const linkedGuard = async (action: () => Promise<unknown>) => {
     try {
       await action()
@@ -139,6 +140,17 @@ export default function CommitmentsPage() {
 
   const handleSkip = async (c: Commitment) => {
     await linkedGuard(() => analyticsAPI.skipCommitment(c.id))
+    await load()
+  }
+
+  const handleSkipRepayment = async (r: NextRepayment) => {
+    try {
+      await analyticsAPI.skipRepayment(r.account_id)
+    } catch (e) {
+      // Demo mode blocks the write and says so in its own toast.
+      if (!axios.isCancel(e)) toast("Couldn't skip this payment. Try again.", { tone: 'err' })
+      return
+    }
     await load()
   }
 
@@ -265,7 +277,7 @@ export default function CommitmentsPage() {
           max-content track that overflows (see CLAUDE.md gotcha). */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6" data-reveal>
         <ConfirmedList title="Regular income" headingId={INCOME_HEADING} items={confirmedIncome} renderKeep={renderKeep} planned={plannedIncome} onRemovePlanned={removePlanned} onRemove={(id) => setStatus(id, 'dismissed')} onEdit={setEditing} onSkip={handleSkip} onPayday={handlePayday} positive />
-        <ConfirmedList title="Regular expenses" headingId={EXPENSE_HEADING} items={confirmedExpense} renderKeep={renderKeep} repayments={nextRepayments} planned={plannedExpense} onRemovePlanned={removePlanned} onPlannedChanged={load} onRemove={(id) => setStatus(id, 'dismissed')} onEdit={setEditing} onSkip={handleSkip} />
+        <ConfirmedList title="Regular expenses" headingId={EXPENSE_HEADING} items={confirmedExpense} renderKeep={renderKeep} repayments={nextRepayments} planned={plannedExpense} onRemovePlanned={removePlanned} onPlannedChanged={load} onRemove={(id) => setStatus(id, 'dismissed')} onEdit={setEditing} onSkip={handleSkip} onSkipRepayment={handleSkipRepayment} />
       </div>
 
       {/* Yearly commitments — billed once a year, so they get their own totals
@@ -325,6 +337,7 @@ function ConfirmedList({
   onRemove,
   onEdit,
   onSkip,
+  onSkipRepayment,
   onPayday,
   positive,
   renderKeep,
@@ -340,6 +353,7 @@ function ConfirmedList({
   onRemove: (id: string) => void
   onEdit: (c: Commitment) => void
   onSkip: (c: Commitment) => void
+  onSkipRepayment?: (r: NextRepayment) => void
   onPayday?: (c: Commitment) => void
   positive?: boolean
   renderKeep?: (c: Commitment) => ReactNode
@@ -419,32 +433,7 @@ function ConfirmedList({
                 </div>
               </div>
             ) : row.repayment ? (
-              <div key={row.key} className="p-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
-                <div className="min-w-0 flex-1 basis-40">
-                  <div className="font-medium text-slate-200 flex items-center gap-2">
-                    <span className="truncate">{cardBillLabel(row.repayment.label, Boolean(row.repayment.projected))}</span>
-                    <span className="chip-warn shrink-0">Card</span>
-                  </div>
-                  <div className="text-sm text-slate-500">
-                    Repayment · due {formatDate(row.repayment.due_date)}
-                    {billPartsLine(row.repayment.parts) && ` · ${billPartsLine(row.repayment.parts)}`}
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-3">
-                  <span className="font-semibold tnum text-slate-100">
-                    {formatCurrency(row.repayment.amount)}
-                  </span>
-                  {/* Derived from the card's balance + repayment settings, so
-                      it's edited where those live rather than here. */}
-                  <Link
-                    to="/networth"
-                    className="text-sm text-slate-500 hover:text-accent transition-colors"
-                    title="Change how this card is repaid"
-                  >
-                    Settings
-                  </Link>
-                </div>
-              </div>
+              <CardRepaymentRow key={row.key} repayment={row.repayment} onSkip={onSkipRepayment!} />
             ) : (
               renderCommitmentRow(row.commitment!, { onRemove, onEdit, onSkip, onPayday, positive, renderKeep })
             ),

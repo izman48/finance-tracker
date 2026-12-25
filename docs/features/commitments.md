@@ -67,12 +67,15 @@ If any rule on a key matches on the key alone, every payment on that key does.
 ## Linked repayments (T-10-8)
 
 A commitment that carries a liability's repayment (`Liability.linked_commitment_id`)
-changes only through the liability. The web `PATCH` and skip,
+changes only through the liability. The web `PATCH`,
 mark-as-recurring, Claude's `update_commitment` and `dismiss_commitment`
 (dry run or not, nothing audited) and undoing an earlier Claude change
 return 409 `linked_to_liability` for amount, cadence, interval, next date,
 status and `card_account_id` (`services/linked_commitments.py`). Renaming
-stays open. A linked repayment is never tied to a card: `link_card_commitments`
+stays open, and so does the user's Skip: a payment made early leaves the
+forecast and safe to spend while the loan's balance, schedule and `ends_on` stay as they
+are. (Saving the loan on Wealth sets the next date from its schedule again, which
+undoes a skip.) A linked repayment is never tied to a card: `link_card_commitments`
 skips it (a lender named "American Express" is not an Amex repayment) and
 `_card_ties` ignores any stored link, so a card's repayment can never replace
 it in safe-to-spend. The list marks such rows `linked_liability: true`.
@@ -83,7 +86,7 @@ or a liability, server-set `role`, `commitment_created`, `created_on`; FKs
 `ON DELETE CASCADE`). Loans write their row beside
 `linked_commitment_id`; `linked_commitments()` / `linked_commitment_ids()`
 (`services/linked_commitments.py`) read the union, so every guard above
-also covers a holding's contribution, which gets 409 `linked_to_holding`
+also covers a holding's contribution, skip included, which gets 409 `linked_to_holding`
 ("This payment follows your investment. Change it on Wealth, under
 Investments.") and lists as `linked_holding: true`. A bill is linked to at
 most one loan or holding (the unique constraint; a race is a 409).
@@ -103,6 +106,14 @@ February cuts it `CommitmentRule.move_to` keeps the day in `month_day`.
 Choosing another date, on the web or through Claude, forgets it. Rows saved
 before `month_day` existed have none, and it is never guessed.
 
+## Card repayments in the list
+
+A credit card's next repayment is not a commitment; it is worked out from the
+card ([accounts.md](accounts.md)). It is listed with the regular expenses
+(`components/cashflow/CardRepaymentRow.tsx`) with Skip, which calls
+`POST /api/v1/analytics/accounts/{account_id}/repayments/skip`, and Settings,
+which opens Wealth.
+
 ## Code
 
 **API**:
@@ -112,7 +123,7 @@ before `month_day` existed have none, and it is never guessed.
 | `GET /api/v1/analytics/commitments` | `CurrentUserOrMcpRead`; runs `sync_suggestions` first (detection, re-keying, rolling dates), adds late, keep, Claude-marker and `category` fields. |
 | `POST /api/v1/analytics/commitments` | `CurrentUser` (manual add; T-12-12 bounds: direction and cadence enums, label 1-100 visible characters, amount above £0 to £1,000,000 in pence, intervals bounded, match text up to 200; else 422) |
 | `PATCH /api/v1/analytics/commitments/{commitment_id}` | `CurrentUser`; calls `record_user_edit`. Same bounds; status enum; a label is checked only when it changes (bank labels are sent back unchanged). |
-| `POST /api/v1/analytics/commitments/{commitment_id}/skip` | `CurrentUser` |
+| `POST /api/v1/analytics/commitments/{commitment_id}/skip` | `CurrentUser`; 409 for an investment's contribution. |
 | `POST /api/v1/analytics/commitments/from-transaction` | `CurrentUser` |
 | `POST /api/v1/planning/commitments/{commitment_id}/update` | `PlanningWriter` (Claude) |
 | `POST /api/v1/planning/commitments/{commitment_id}/dismiss` | `PlanningWriter` (Claude) |
@@ -147,7 +158,7 @@ helpers), `cadence.py`, `card_links.py`, `late_income.py`,
 `test_claude_payday_dismissal.py`, `test_claude_payday_window.py`,
 `test_claude_income_timing.py`, `test_rename_null_match_key.py`,
 `test_web_relabel_keeps_match_key.py`, `test_commitment_amount_match.py`; `api/mcp/tests/test_commitment_tools.py`;
-UI `KeepControls.test.tsx`, `ClaudeMarker.test.tsx`, `keep.test.ts`.
+UI `CardRepaymentRow.test.tsx`, `KeepControls.test.tsx`, `ClaudeMarker.test.tsx`, `keep.test.ts`.
 
 ## Touchpoints
 

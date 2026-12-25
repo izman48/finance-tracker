@@ -44,6 +44,13 @@ def _interval_months(setting: AccountSetting) -> int:
     return n
 
 
+def _anchor_date(setting: AccountSetting) -> date | None:
+    """The date weekly and every-N-months cadences count from. "First payment"
+    is optional in settings; without it a skipped payment is the anchor, so
+    the next one is a full step later and not simply the following day."""
+    return setting.repayment_anchor_date or setting.repayment_skipped_through
+
+
 def next_repayment_date(setting: AccountSetting, from_date: date) -> date | None:
     """First repayment date on/after from_date for a configured credit account."""
     cadence = setting.repayment_cadence
@@ -58,14 +65,14 @@ def next_repayment_date(setting: AccountSetting, from_date: date) -> date | None
     if cadence == "monthly":
         return _next_day_of_month(setting.repayment_day or 1, from_date)
     if cadence == "weekly":
-        anchor = setting.repayment_anchor_date or from_date
+        anchor = _anchor_date(setting) or from_date
         d = anchor
         while d < from_date:
             d += timedelta(days=7)
         return d
     if cadence == "every_n_months":
         n = _interval_months(setting)
-        anchor = setting.repayment_anchor_date or from_date
+        anchor = _anchor_date(setting) or from_date
         payments = 0
         while _add_months(anchor, payments * n) < from_date:
             payments += 1
@@ -101,7 +108,7 @@ def _step_repayment(setting: AccountSetting, d: date) -> date | None:
     d itself; asking next_repayment_date would treat d + 1 day as the anchor
     and put every payment on consecutive days.
     """
-    if not setting.repayment_anchor_date:
+    if not _anchor_date(setting):
         if setting.repayment_cadence == "weekly":
             return d + timedelta(days=7)
         if setting.repayment_cadence == "every_n_months":
@@ -192,7 +199,7 @@ def repayment_events(db: Session, user, start: date, end: date) -> list[dict]:
                 continue
             for item in scheduled.get(acc.id, []):
                 amt = _d(item.amount)
-                if start <= item.due_date <= end and amt > 0:
+                if start <= item.due_date <= end and amt > 0 and not _is_skipped(s, item.due_date):
                     out.append(_event(acc, amt, item.due_date))
             continue
 
@@ -214,6 +221,28 @@ def repayment_events(db: Session, user, start: date, end: date) -> list[dict]:
     return out
 
 
+def _is_skipped(s: AccountSetting, due: date) -> bool:
+    return s.repayment_skipped_through is not None and due <= s.repayment_skipped_through
+
+
+def skip_next_repayment(db: Session, user, account) -> date | None:
+    """Skip this card's next repayment, e.g. because it was paid early. Later
+    ones carry on, and whatever the card still owes is spread over them, so a
+    skip never hides a debt. Returns the skipped due date, or None when no
+    repayment is coming up."""
+    today = _today()
+    upcoming = repayment_events(db, user, today, today + _SCHEDULE_REACH)
+    due = next((r["due_date"] for r in upcoming if r["account_id"] == str(account.id)), None)
+    if due is None:
+        return None
+    setting = db.query(AccountSetting).filter(
+        AccountSetting.account_id == account.id, AccountSetting.user_id == user.id,
+    ).one()
+    setting.repayment_skipped_through = due
+    db.commit()
+    return due
+
+
 _CADENCES = frozenset(c.value for c in RepaymentCadence)
 
 
@@ -230,7 +259,12 @@ def _pays_on_card_due_date(s: AccountSetting) -> bool:
 
 
 def _pay_days(s: AccountSetting, position, start: date) -> Iterator[date]:
-    """The card's repayment dates from `start` on.
+    """The card's repayment dates from `start` on, without skipped ones."""
+    return (day for day in _schedule_days(s, position, start) if not _is_skipped(s, day))
+
+
+def _schedule_days(s: AccountSetting, position, start: date) -> Iterator[date]:
+    """Every date on the card's schedule from `start` on.
 
     "Card due date": the current statement's due date, then the same day each
     month, rolled forward past dates before `start`. With no statement, the
@@ -252,6 +286,8 @@ def _pay_days(s: AccountSetting, position, start: date) -> Iterator[date]:
         anchor = position.statement.due_date
     elif s.repayment_day:
         anchor = _next_day_of_month(s.repayment_day, start)
+    elif s.repayment_skipped_through:
+        anchor = s.repayment_skipped_through
     else:
         anchor = _today() + timedelta(days=30)
     months = 0
@@ -293,12 +329,17 @@ def _statement_plan(s: AccountSetting, owed: Decimal, position, pay_days: Iterat
 
     The amount still due goes on the statement's pay day and the unbilled
     spend on the one after, so the total is never below the full balance.
-    With no statement, or once its due date has passed with no newer one,
-    the full current balance goes on the next pay day (fail-safe).
+    With no statement, once its due date has passed with no newer one, or
+    when the user skipped its payment, the full current balance goes on the
+    next pay day (fail-safe).
     """
     if owed <= 0:
         return []
-    if position is None or position.statement.due_date < _today():
+    if (
+        position is None
+        or position.statement.due_date < _today()
+        or _is_skipped(s, position.statement.statement_date)
+    ):
         return [(_next_pay_day(pay_days), owed, BALANCE)]
     plan = []
     # On a cadence, a paid statement's own payment day has already gone.
@@ -385,16 +426,21 @@ def scheduled_outflows(db: Session, user, rules: list, start: date, end: date):
     events, up to the schedule's last due date. For each such card the larger of the two in the window is kept: the
     events pay off today's balance, the commitment may reflect a bill already
     building, and under-stating what goes out is the unsafe direction. Any
-    commitment less clearly tied to one card is always counted.
+    commitment less clearly tied to one card is always counted. A tied
+    commitment's dates up to a skipped repayment are the same payment, so
+    they are left out too.
     """
     schedule, last_due, ties = _card_ties(db, user, rules, start)
     repayments = [r for r in schedule if r["due_date"] <= end]
 
     occurrences: list[tuple] = []
     overlap: dict[str, list[tuple]] = {}  # card id -> covered (rule, date)
+    settings = _load(db, user)[1] if ties else {}
     for rule in rules:
         card_id = ties.get(rule.id)
         for d in commitment_occurrences(rule, start, end):
+            if card_id and _is_skipped(settings[rule.card_account_id], d):
+                continue
             if card_id and d <= last_due[card_id]:
                 overlap.setdefault(card_id, []).append((rule, d))
             else:

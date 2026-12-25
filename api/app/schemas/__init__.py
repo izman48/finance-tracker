@@ -814,6 +814,10 @@ REPAYMENT_FIELDS = (
     "repayment_strategy", "repayment_fixed_amount", "repayment_installments", "pay_from_account_id",
     "instalment_card", "card_apr",
 )
+# The ones that decide when repayments fall and how the balance is spread.
+REPAYMENT_SCHEDULE_FIELDS = (
+    "repayment_cadence", "repayment_interval_months", "repayment_day", "repayment_anchor_date", "repayment_strategy",
+)
 
 
 class AccountSettingUpdate(BaseModel):
@@ -844,6 +848,10 @@ class AccountSettingUpdate(BaseModel):
             if name in self.model_fields_set and getattr(self, name) is None:
                 raise ValueError(f"{name} can't be cleared")
         return self
+
+
+class RepaymentSkipResponse(BaseModel):
+    skipped_due_date: date
 
 
 class RepaymentPart(BaseModel):

@@ -4,7 +4,7 @@ Additive: one nullable column, no backfill (null = the stored next date's own
 day); the previous release ignores it.
 
 Revision ID: c7e9a1b3d5f8
-Revises: 3c6965e7da5d
+Revises: b4d6f8a0c2e5
 Create Date: 2026-12-24
 """
 from typing import Sequence, Union
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "c7e9a1b3d5f8"
-down_revision: Union[str, None] = "3c6965e7da5d"
+down_revision: Union[str, None] = "b4d6f8a0c2e5"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

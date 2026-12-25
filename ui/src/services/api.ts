@@ -705,6 +705,8 @@ export const analyticsAPI = {
     api.post(`/analytics/accounts/${accountId}/repayments`, data),
   deleteRepayment: (accountId: string, itemId: string) =>
     api.delete(`/analytics/accounts/${accountId}/repayments/${itemId}`),
+  // Skip a card's next repayment (e.g. paid early); later ones carry on.
+  skipRepayment: (accountId: string) => api.post(`/analytics/accounts/${accountId}/repayments/skip`),
   getStatements: (accountId: string) => api.get<CardStatements>(`/analytics/accounts/${accountId}/statements`),
   addStatement: (accountId: string, body: CardStatementBody) =>
     api.post<CardStatement>(`/analytics/accounts/${accountId}/statements`, body),

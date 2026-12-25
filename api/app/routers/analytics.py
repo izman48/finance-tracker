@@ -27,6 +27,7 @@ from app.schemas import (
     MAX_TARGET,
     StrictBoolQuery,
     REPAYMENT_FIELDS,
+    REPAYMENT_SCHEDULE_FIELDS,
     AccountSettingUpdate,
     AssetDecomposition,
     ClaudeMarker,
@@ -50,6 +51,7 @@ from app.schemas import (
     ProjectionResponse,
     RepaymentScheduleItemCreate,
     RepaymentScheduleItemResponse,
+    RepaymentSkipResponse,
     SpendingResponse,
     SpendingTransaction,
     SpendingTrendResponse,
@@ -67,7 +69,7 @@ from app.services.analytics.repayment_warnings import card_warnings
 from app.services.analytics.planned_matching import planned_states
 from app.services.commitment_category import commitment_categories
 from app.services.linked_commitments import (
-    LinkedCommitmentEdit, linked_commitments, refuse_linked_edit,
+    LinkedCommitmentEdit, linked_commitments, refuse_linked_edit, refuse_linked_skip,
 )
 from app.services.analytics.late_income import late_incomes
 from app.services.planning_writes import claude_markers
@@ -448,7 +450,7 @@ def skip_commitment(
 ) -> CommitmentRule:
     """Skip the next occurrence (e.g. paid early) — advances it one cadence step."""
     try:
-        refuse_linked_edit(db, current_user.id, uuid.UUID(commitment_id), {"next_date"})
+        refuse_linked_skip(db, current_user.id, uuid.UUID(commitment_id))
     except ValueError:
         pass  # not an id: skip_commitment answers 404
     rule = analytics_service.skip_commitment(db, current_user, commitment_id)
@@ -605,6 +607,20 @@ def add_repayment(
     return item
 
 
+@router.post("/accounts/{account_id}/repayments/skip", response_model=RepaymentSkipResponse)
+def skip_repayment(
+    account_id: uuid.UUID,
+    current_user: CurrentUser,
+    db: Annotated[Session, Depends(get_db)],
+) -> RepaymentSkipResponse:
+    """Skip a card's next repayment (e.g. paid early); later ones carry on."""
+    account = owned_account(db, current_user, account_id)
+    skipped = analytics_service.skip_next_repayment(db, current_user, account)
+    if skipped is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="This card has no repayment to skip")
+    return RepaymentSkipResponse(skipped_due_date=skipped)
+
+
 @router.delete("/accounts/{account_id}/repayments/{item_id}")
 def delete_repayment(
     account_id: uuid.UUID,
@@ -655,6 +671,9 @@ def update_account_settings(
 
     updates = data.model_dump(exclude_unset=True)
     _check_repayment_settings(account, setting, updates)
+    if any(f in updates and updates[f] != getattr(setting, f) for f in REPAYMENT_SCHEDULE_FIELDS):
+        # A skip belongs to the schedule it was made on.
+        setting.repayment_skipped_through = None
     for field, value in updates.items():
         setattr(setting, field, value)
     db.commit()

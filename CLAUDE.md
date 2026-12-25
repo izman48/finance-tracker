@@ -160,6 +160,8 @@ skipped as unaffected. A new job must be added to its `needs`
 **Visual / mobile check** (dev server must be running):
 ```bash
 cd ui && node scripts/visual-check.mjs   # screenshots every page × 4 viewports
+node scripts/visual-check.mjs plan mobile      # one check at one size, ~4 s: use this while iterating
+node scripts/visual-check.mjs plan 320x700     # any other size, no need to edit the script
 ```
 It mocks the API and reports console errors and any HTTP ≥400. Use it to verify
 UI changes and mobile/iPad layout; screenshots land in `/tmp/ui-shots/`. For a

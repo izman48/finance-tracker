@@ -1,6 +1,11 @@
 // Visual verification: drives the app in Chrome with mocked API responses and
 // screenshots every page at desktop + mobile sizes. Run with the dev server up:
-//   node scripts/visual-check.mjs
+//   node scripts/visual-check.mjs                  everything
+//   node scripts/visual-check.mjs dashboard plan   only these checks
+//   node scripts/visual-check.mjs plan mobile      one check at one size
+//   node scripts/visual-check.mjs plan 320x700     ... or at any size
+// Checks run in parallel (JOBS=n, default 8), each in its own browser context,
+// so one that fails doesn't stop the rest. Exits 1 if anything failed.
 import { chromium } from 'playwright-core'
 import { mkdirSync } from 'node:fs'
 
@@ -287,6 +292,12 @@ const routes = [
       answer: { months: 120, worth_about: '44000', paid_in: '29000' } },
   }],
   ['**/api/v1/liabilities', liabilities],
+  ['**/api/v1/card-plans', []],
+  // None set up: Home and Wealth read this, and an unmocked read logs errors and is retried.
+  ['**/api/v1/budgets', {
+    cycle: { start: daysFromNow(-1), end: daysFromNow(26), days_total: 28, days_left: 26, fallback: false },
+    budgets: [], other_spending: '0.00', not_counted: [], summary_this_cycle: null,
+  }],
   ['**/api/v1/banking/accounts', accounts.map(({ id, display_name, provider_name, account_type }) => ({ id, display_name, provider_name, account_type }))],
   ['**/api/v1/banking/transactions*', { items: transactions, total: transactions.length, page: 1, page_size: 100 }],
   // Registered after transactions* — Playwright checks later routes first.
@@ -323,10 +334,10 @@ const viewports = [
   ['mobile', { width: 390, height: 844 }],
 ]
 
-const browser = await chromium.launch({ channel: 'chrome', headless: true })
 const errors = []
 
-for (const [vpName, viewport] of viewports) {
+/** One check's page: its own context (storage, mocks), closed afterwards. */
+async function withPage(vpName, viewport, check) {
   const ctx = await browser.newContext({ viewport, deviceScaleFactor: 2 })
   for (const [pattern, body] of routes) {
     await ctx.route(pattern, (route) =>
@@ -336,8 +347,9 @@ for (const [vpName, viewport] of viewports) {
   await ctx.addInitScript(() => localStorage.setItem('token', 'mock-token'))
 
   const page = await ctx.newPage()
+  page.setDefaultTimeout(15000)
   page.on('console', (msg) => {
-    if (msg.type() === 'error' && msg.text().includes('status of 429')) return // the staged Plan 429
+    if (msg.type() === 'error' && /status of (429|409)/.test(msg.text())) return // the staged Plan 429 and loan 409
     if (msg.type() === 'error') errors.push(`[${vpName}] ${page.url()}: ${msg.text()}`)
   })
   page.on('pageerror', (err) => errors.push(`[${vpName}] ${page.url()}: PAGEERROR ${err.message}`))
@@ -349,30 +361,38 @@ for (const [vpName, viewport] of viewports) {
     if (res.status() >= 400) errors.push(`[${vpName}] HTTP ${res.status()} ${res.url()}`)
   })
 
-  for (const [name, path] of pages) {
-    await page.goto(`${BASE}${path}`, { waitUntil: 'networkidle' })
-    await page.waitForTimeout(1600) // let gsap entrances finish
-    await page.screenshot({ path: `${OUT}/${name}-${vpName}.png`, fullPage: true })
-    console.log(`shot ${name}-${vpName}`)
+  try {
+    await check(page, vpName)
+  } finally {
+    await ctx.close()
   }
-  // The card settings modal, once per statement state (desktop and mobile).
-  if (vpName === 'desktop' || vpName === 'mobile') {
-    for (const [state, body] of Object.entries(statementStates)) {
-      await page.route('**/api/v1/analytics/accounts/a3/statements', (route) =>
-        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) }),
-      )
-      await page.goto(`${BASE}/networth`, { waitUntil: 'networkidle' })
-      await page.waitForTimeout(1600)
-      await page.getByText('Amex Gold').first().click()
-      await page.getByRole('dialog').waitFor()
-      await page.waitForTimeout(400)
-      await page.screenshot({ path: `${OUT}/card-statement-${state}-${vpName}.png`, fullPage: true })
-      console.log(`shot card-statement-${state}-${vpName}`)
-      await page.unroute('**/api/v1/analytics/accounts/a3/statements')
-    }
-  }
-  // T-24-6: Plan opens row by row, the link moves focus to it, no sideways
-  // scroll, and a 429 on /plan leaves safe to spend and the forecast in place.
+}
+
+async function pageShot(page, vpName, name, path) {
+  await page.goto(`${BASE}${path}`, { waitUntil: 'networkidle' })
+  await page.waitForTimeout(1600) // let gsap entrances finish
+  await page.screenshot({ path: `${OUT}/${name}-${vpName}.png`, fullPage: true })
+  console.log(`shot ${name}-${vpName}`)
+}
+
+// The card settings modal, once per statement state.
+async function cardStatement(page, vpName, state, body) {
+  await page.route('**/api/v1/analytics/accounts/a3/statements', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) }),
+  )
+  await page.goto(`${BASE}/networth`, { waitUntil: 'networkidle' })
+  await page.waitForTimeout(1600)
+  await page.getByText('Amex Gold').first().click()
+  await page.getByRole('dialog').waitFor()
+  await page.waitForTimeout(400)
+  await page.screenshot({ path: `${OUT}/card-statement-${state}-${vpName}.png`, fullPage: true })
+  console.log(`shot card-statement-${state}-${vpName}`)
+  await page.unroute('**/api/v1/analytics/accounts/a3/statements')
+}
+
+// T-24-6: Plan opens row by row, the link moves focus to it, no sideways
+// scroll, and a 429 on /plan leaves safe to spend and the forecast in place.
+async function checkPlan(page, vpName) {
   await page.goto(`${BASE}/dashboard`, { waitUntil: 'networkidle' })
   await page.getByRole('link', { name: /See your month in Plan/ }).click()
   if ((await page.evaluate(() => document.activeElement?.id)) !== 'plan-heading') errors.push(`[${vpName}] Plan link did not focus the Plan heading`)
@@ -391,172 +411,216 @@ for (const [vpName, viewport] of viewports) {
   await page.locator('#plan').screenshot({ path: `${OUT}/plan-error-${vpName}.png` })
   console.log(`shot plan-error-${vpName}`)
   await page.unroute('**/api/v1/plan')
-
-  // T-10-12: Home's notice opens that card's settings on Wealth.
-  if (vpName === 'desktop' || vpName === 'mobile') {
-    await page.goto(`${BASE}/home`, { waitUntil: 'networkidle' })
-    await page.getByRole('link', { name: /Harbor Card/ }).click()
-    await page.getByRole('dialog', { name: 'Harbor Card' }).waitFor()
-    if (new URL(page.url()).search) errors.push(`[${vpName}] settings link left ${page.url()}`)
-    await page.waitForTimeout(400)
-    await page.screenshot({ path: `${OUT}/card-not-set-up-${vpName}.png`, fullPage: true })
-    console.log(`shot card-not-set-up-${vpName}`)
-    // T-10-14b: Cashflow's "Add statement" opens that card's settings too.
-    await page.goto(`${BASE}/dashboard`, { waitUntil: 'networkidle' })
-    await page.getByRole('link', { name: 'Add statement' }).click()
-    await page.getByRole('dialog', { name: 'Harbor Card' }).waitFor()
-    if (new URL(page.url()).search) errors.push(`[${vpName}] Add statement left ${page.url()}`)
-    console.log(`flow add-statement-${vpName} ok`)
-    // ux on #198: a long lender truncates in Coming up, the row fits, and
-    // the accessible name keeps the whole name.
-    await page.goto(`${BASE}/dashboard`, { waitUntil: 'networkidle' })
-    const lender60 = 'Example Motor Finance and Leasing Services for Private Buyer loan payment'
-    const label = page.getByText(lender60, { exact: true })
-    const fit = await label.evaluate((el) => ({ cut: el.scrollWidth > el.clientWidth, name: el.textContent,
-      pageFits: document.documentElement.scrollWidth <= document.documentElement.clientWidth }))
-    if (vpName === 'mobile' && !fit.cut) errors.push(`[${vpName}] long lender not truncated`)
-    if (fit.name !== lender60 || !fit.pageFits) errors.push(`[${vpName}] long lender: ${JSON.stringify(fit)}`)
-    console.log(`check long-lender-${vpName} ${JSON.stringify(fit)}`)
-  }
-  // The Spending account filter groups accounts as Wealth and Cashflow do (T-10-16).
-  if (vpName === 'desktop') {
-    await page.goto(`${BASE}/insights?section=activity`, { waitUntil: 'networkidle' })
-    await page.getByRole('combobox', { name: 'Account' }).locator('optgroup').first().waitFor({ state: 'attached' })
-    const labels = await page.getByRole('combobox', { name: 'Account' }).locator('optgroup').evaluateAll((els) => els.map((e) => e.getAttribute('label')))
-    const want = ['Current accounts', 'Savings', 'Credit cards']
-    if (JSON.stringify(labels.filter((l) => want.includes(l))) !== JSON.stringify(want.filter((l) => labels.includes(l))) || !labels.includes('Credit cards')) {
-      errors.push(`[${vpName}] account filter groups: ${labels.join(', ')}`)
-    }
-    console.log(`account filter groups: ${labels.join(', ')}`)
-  }
-  // The loan form (T-10-10b): edit a linked loan, add one, and the
-  // "Which bill is this?" step after a 409 choose_commitment.
-  if (vpName === 'desktop' || vpName === 'mobile') {
-    await page.goto(`${BASE}/networth`, { waitUntil: 'networkidle' })
-    await page.waitForTimeout(1600)
-    await page.getByText('Lender A').first().click()
-    await page.getByRole('dialog').waitFor()
-    await page.screenshot({ path: `${OUT}/loan-form-edit-${vpName}.png`, fullPage: true })
-    console.log(`shot loan-form-edit-${vpName}`)
-    await page.keyboard.press('Escape')
-
-    await page.route('**/api/v1/liabilities', (route) =>
-      route.request().method() === 'POST'
-        ? route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ detail: {
-            code: 'choose_commitment', message: 'Choose one.', candidates: [
-              { id: 'c1', label: 'LOAN DD', amount: '200.00', cadence: 'monthly', interval_days: null, next_date: daysFromNow(9) },
-              { id: 'c2', label: 'Lender A repayment', amount: '200.00', cadence: 'monthly', interval_days: null, next_date: daysFromNow(12) },
-            ] } }) })
-        : route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(liabilities) }),
-    )
-    await page.getByRole('button', { name: 'Add', exact: true }).first().click()
-    await page.getByText('Add a loan or finance').first().click()
-    await page.getByRole('dialog').waitFor()
-    await page.screenshot({ path: `${OUT}/loan-form-add-${vpName}.png`, fullPage: true })
-    console.log(`shot loan-form-add-${vpName}`)
-    await page.fill('#liability-lender', 'Lender D')
-    await page.fill('#liability-balance', '9000.00')
-    await page.fill('#liability-apr', '11')
-    await page.fill('#liability-payment', '200.00')
-    await page.fill('#liability-start-date', daysFromNow(10))
-    await page.getByRole('button', { name: 'Add loan' }).click()
-    await page.getByRole('heading', { name: 'Which bill is this loan?' }).waitFor()
-    await page.screenshot({ path: `${OUT}/loan-form-picker-${vpName}.png`, fullPage: true })
-    console.log(`shot loan-form-picker-${vpName}`)
-    await page.unroute('**/api/v1/liabilities')
-  }
-  // Everyday spending (T-10-15b): the projection's radio group, its request
-  // and its evidence line. Synthetic budgets £500 + £390 = £890 on a
-  // four-weekly pay cycle, so the line says "a pay cycle".
-  if (vpName === 'desktop' || vpName === 'mobile') {
-    const sent = []
-    await page.route('**/api/v1/analytics/net-worth-projection*', (route) => {
-      const q = new URL(route.request().url()).searchParams
-      const source = q.get('spending_source')
-      sent.push(source)
-      const used = source === 'none' ? 'none' : source === 'budgets' ? 'budgets' : q.get('monthly_spending') ? 'estimate' : 'average'
-      const applied = { none: '0.00', budgets: '890.00', estimate: q.get('monthly_spending'), average: '1020.00' }[used]
-      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
-        current_net_worth: '10118.24', target_amount: '50000', target_date: daysFromNow(900), monthly_contribution: '1000.00',
-        annual_growth_pct: '5', mode: 'cashflow', bank_component: '2140.55', asset_assumptions: [], as_of: daysFromNow(0),
-        timeline: Array.from({ length: 31 }, (_, i) => ({ date: daysFromNow(i * 30), value: String(10118.24 + i * 1329) })),
-        contribution_basis: {
-          income_monthly: '3200.00', bills_monthly: '1180.00', avg_spending_monthly: '1020.00', contribution: '1000.00',
-          spending_months_sampled: 6, spending_subtracted: used !== 'none', spending_applied: applied,
-          spending_source: used === 'estimate' ? 'custom' : 'measured', spending_choice: source, spending_used: used,
-          budgets_monthly: '890.00', budgets_fallback: false, sampled_months: [],
-        },
-      }) })
-    })
-    await page.route('**/api/v1/budgets', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
-      cycle: { start: daysFromNow(-1), end: daysFromNow(26), days_total: 28, days_left: 26, fallback: false },
-      budgets: [], other_spending: '0.00', not_counted: [], summary_this_cycle: null,
-    }) }))
-    await page.goto(`${BASE}/networth`, { waitUntil: 'networkidle' })
-    await page.evaluate(() => {
-      localStorage.setItem('wealth.target', '50000')
-      localStorage.removeItem('wealth.spendingSource')
-      localStorage.setItem('wealth.contribMode', 'cashflow')
-    })
-    await page.reload({ waitUntil: 'networkidle' })
-    const openTarget = () => page.getByRole('button', { name: /^Target £/ }).click()
-    await openTarget()
-    const group = page.getByRole('group', { name: 'Everyday spending' })
-    await group.waitFor()
-    await page.getByText('Your budgets: £890 a pay cycle.').waitFor()
-    if (sent.at(-1) !== 'budgets') errors.push(`[${vpName}] default spending_source was ${sent.at(-1)}`)
-    await group.scrollIntoViewIfNeeded()
-    await page.screenshot({ path: `${OUT}/spending-budgets-${vpName}.png`, fullPage: true })
-    console.log(`shot spending-budgets-${vpName}`)
-    // P-6: arrows move the choice, the projection follows, focus stays on a radio.
-    await page.getByRole('radio', { name: 'My budgets' }).focus()
-    await page.keyboard.press('ArrowRight')
-    await page.getByText('Your average over the last 6 months: £1,020 a month.').waitFor()
-    const focused = await page.evaluate(() => document.activeElement?.getAttribute('type'))
-    if (focused !== 'radio') errors.push(`[${vpName}] focus left the radio group (${focused})`)
-    if (sent.at(-1) !== 'average') errors.push(`[${vpName}] ArrowRight sent ${sent.at(-1)}`)
-    await page.screenshot({ path: `${OUT}/spending-average-${vpName}.png`, fullPage: true })
-    console.log(`shot spending-average-${vpName}`)
-    // P-3: None sends none, warns, and survives a reload.
-    await page.getByText('None', { exact: true }).click()
-    await page.getByText('Not subtracted: all your cashflow lands in wealth.').waitFor()
-    await page.reload({ waitUntil: 'networkidle' })
-    await openTarget()
-    await page.getByText('Not subtracted: all your cashflow lands in wealth.').waitFor()
-    if (!(await page.getByRole('radio', { name: 'None' }).isChecked())) errors.push(`[${vpName}] None did not persist`)
-    if (sent.at(-1) !== 'none') errors.push(`[${vpName}] None sent ${sent.at(-1)}`)
-    await page.screenshot({ path: `${OUT}/spending-none-${vpName}.png`, fullPage: true })
-    console.log(`shot spending-none-${vpName}`)
-    await page.evaluate(() => { localStorage.removeItem('wealth.target'); localStorage.removeItem('wealth.spendingSource') })
-    await page.unroute('**/api/v1/analytics/net-worth-projection*')
-    await page.unroute('**/api/v1/budgets')
-    // T-11-6b (ux N-3, "Lines on"): key rows switch lines, each drawn line is
-    // named at its right end, and the choice survives a reload.
-    await page.evaluate(() => localStorage.removeItem('wealth.lines'))
-    await page.reload({ waitUntil: 'networkidle' })
-    for (const name of [/^Cash, /, /^Debt, /]) await page.getByRole('button', { name }).click()
-    await page.reload({ waitUntil: 'networkidle' })
-    // Recharts draws lines left to right and adds labels when that ends.
-    await page.waitForTimeout(2000)
-    const cash = page.getByRole('button', { name: /^Cash, / })
-    if ((await cash.getAttribute('aria-pressed')) !== 'true') errors.push(`[${vpName}] Cash line choice did not persist`)
-    for (const label of ['Cash', 'Debt', 'Net worth']) {
-      if (!(await page.locator('svg text', { hasText: new RegExp(`^${label}$`) }).count())) {
-        errors.push(`[${vpName}] no end label for the ${label} line`)
-      }
-    }
-    await cash.scrollIntoViewIfNeeded()
-    await page.screenshot({ path: `${OUT}/networth-lines-${vpName}.png`, fullPage: true })
-    console.log(`shot networth-lines-${vpName}`)
-    await page.evaluate(() => localStorage.removeItem('wealth.lines'))
-  }
-  await ctx.close()
 }
 
+// T-10-12: Home's notice opens that card's settings on Wealth.
+async function checkCardLinks(page, vpName) {
+  await page.goto(`${BASE}/home`, { waitUntil: 'networkidle' })
+  await page.getByRole('link', { name: /Harbor Card/ }).click()
+  await page.getByRole('dialog', { name: 'Harbor Card' }).waitFor()
+  if (new URL(page.url()).search) errors.push(`[${vpName}] settings link left ${page.url()}`)
+  await page.waitForTimeout(400)
+  await page.screenshot({ path: `${OUT}/card-not-set-up-${vpName}.png`, fullPage: true })
+  console.log(`shot card-not-set-up-${vpName}`)
+  // T-10-14b: Cashflow's "Add statement" opens that card's settings too.
+  await page.goto(`${BASE}/dashboard`, { waitUntil: 'networkidle' })
+  await page.getByRole('link', { name: 'Add statement' }).click()
+  await page.getByRole('dialog', { name: 'Harbor Card' }).waitFor()
+  if (new URL(page.url()).search) errors.push(`[${vpName}] Add statement left ${page.url()}`)
+  console.log(`flow add-statement-${vpName} ok`)
+  // ux on #198: a long lender truncates in Coming up, the row fits, and
+  // the accessible name keeps the whole name.
+  await page.goto(`${BASE}/dashboard`, { waitUntil: 'networkidle' })
+  const lender60 = 'Example Motor Finance and Leasing Services for Private Buyer loan payment'
+  const label = page.getByText(lender60, { exact: true })
+  const fit = await label.evaluate((el) => ({ cut: el.scrollWidth > el.clientWidth, name: el.textContent,
+    pageFits: document.documentElement.scrollWidth <= document.documentElement.clientWidth }))
+  if (vpName === 'mobile' && !fit.cut) errors.push(`[${vpName}] long lender not truncated`)
+  if (fit.name !== lender60 || !fit.pageFits) errors.push(`[${vpName}] long lender: ${JSON.stringify(fit)}`)
+  console.log(`check long-lender-${vpName} ${JSON.stringify(fit)}`)
+}
+
+// The Spending account filter groups accounts as Wealth and Cashflow do (T-10-16).
+async function checkAccountFilter(page, vpName) {
+  await page.goto(`${BASE}/insights?section=activity`, { waitUntil: 'networkidle' })
+  await page.getByRole('combobox', { name: 'Account' }).locator('optgroup').first().waitFor({ state: 'attached' })
+  const labels = await page.getByRole('combobox', { name: 'Account' }).locator('optgroup').evaluateAll((els) => els.map((e) => e.getAttribute('label')))
+  const want = ['Current accounts', 'Savings', 'Credit cards']
+  if (JSON.stringify(labels.filter((l) => want.includes(l))) !== JSON.stringify(want.filter((l) => labels.includes(l))) || !labels.includes('Credit cards')) {
+    errors.push(`[${vpName}] account filter groups: ${labels.join(', ')}`)
+  }
+  console.log(`account filter groups: ${labels.join(', ')}`)
+}
+
+// The loan form (T-10-10b): edit a linked loan, add one, and the
+// "Which bill is this?" step after a 409 choose_commitment.
+async function checkLoanForm(page, vpName) {
+  await page.goto(`${BASE}/networth`, { waitUntil: 'networkidle' })
+  await page.waitForTimeout(1600)
+  await page.getByText('Lender A').first().click()
+  await page.getByRole('dialog').waitFor()
+  await page.screenshot({ path: `${OUT}/loan-form-edit-${vpName}.png`, fullPage: true })
+  console.log(`shot loan-form-edit-${vpName}`)
+  await page.keyboard.press('Escape')
+
+  await page.route('**/api/v1/liabilities', (route) =>
+    route.request().method() === 'POST'
+      ? route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ detail: {
+          code: 'choose_commitment', message: 'Choose one.', candidates: [
+            { id: 'c1', label: 'LOAN DD', amount: '200.00', cadence: 'monthly', interval_days: null, next_date: daysFromNow(9) },
+            { id: 'c2', label: 'Lender A repayment', amount: '200.00', cadence: 'monthly', interval_days: null, next_date: daysFromNow(12) },
+          ] } }) })
+      : route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(liabilities) }),
+  )
+  await page.getByRole('button', { name: 'Add', exact: true }).first().click()
+  await page.getByText('Add a loan or finance').first().click()
+  await page.getByRole('dialog').waitFor()
+  await page.screenshot({ path: `${OUT}/loan-form-add-${vpName}.png`, fullPage: true })
+  console.log(`shot loan-form-add-${vpName}`)
+  await page.fill('#liability-lender', 'Lender D')
+  await page.fill('#liability-balance', '9000.00')
+  await page.fill('#liability-apr', '11')
+  await page.fill('#liability-payment', '200.00')
+  await page.fill('#liability-start-date', daysFromNow(10))
+  await page.getByRole('button', { name: 'Add loan' }).click()
+  await page.getByRole('heading', { name: 'Which bill is this loan?' }).waitFor()
+  await page.screenshot({ path: `${OUT}/loan-form-picker-${vpName}.png`, fullPage: true })
+  console.log(`shot loan-form-picker-${vpName}`)
+  await page.unroute('**/api/v1/liabilities')
+}
+
+// Everyday spending (T-10-15b): the projection's radio group, its request
+// and its evidence line. Synthetic budgets £500 + £390 = £890 on a
+// four-weekly pay cycle, so the line says "a pay cycle".
+async function checkEverydaySpending(page, vpName) {
+  const sent = []
+  await page.route('**/api/v1/analytics/net-worth-projection*', (route) => {
+    const q = new URL(route.request().url()).searchParams
+    const source = q.get('spending_source')
+    sent.push(source)
+    const used = source === 'budgets' ? 'budgets' : q.get('monthly_spending') ? 'estimate' : 'average'
+    const applied = { budgets: '890.00', estimate: q.get('monthly_spending'), average: '1020.00' }[used]
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+      current_net_worth: '10118.24', target_amount: '50000', target_date: daysFromNow(900), monthly_contribution: '1000.00',
+      annual_growth_pct: '5', mode: 'cashflow', bank_component: '2140.55', asset_assumptions: [], as_of: daysFromNow(0),
+      timeline: Array.from({ length: 31 }, (_, i) => ({ date: daysFromNow(i * 30), value: String(10118.24 + i * 1329) })),
+      contribution_basis: {
+        income_monthly: '3200.00', bills_monthly: '1180.00', avg_spending_monthly: '1020.00', contribution: '1000.00',
+        spending_months_sampled: 6, spending_subtracted: true, spending_applied: applied,
+        spending_source: used === 'estimate' ? 'custom' : 'measured', spending_choice: source, spending_used: used,
+        budgets_monthly: '890.00', budgets_fallback: false, sampled_months: [],
+      },
+    }) })
+  })
+  await page.goto(`${BASE}/networth`, { waitUntil: 'networkidle' })
+  await page.evaluate(() => {
+    localStorage.setItem('wealth.target', '50000')
+    localStorage.removeItem('wealth.spendingSource')
+    localStorage.setItem('wealth.contribMode', 'cashflow')
+  })
+  await page.reload({ waitUntil: 'networkidle' })
+  const openTarget = () => page.getByRole('button', { name: /^Target £/ }).click()
+  await openTarget()
+  const group = page.getByRole('group', { name: 'Everyday spending' })
+  await group.waitFor()
+  await page.getByText('Your budgets: £890 a pay cycle.').waitFor()
+  if (sent.at(-1) !== 'budgets') errors.push(`[${vpName}] default spending_source was ${sent.at(-1)}`)
+  await group.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: `${OUT}/spending-budgets-${vpName}.png`, fullPage: true })
+  console.log(`shot spending-budgets-${vpName}`)
+  // P-6: arrows move the choice, the projection follows, focus stays on a radio.
+  await page.getByRole('radio', { name: 'My budgets' }).focus()
+  await page.keyboard.press('ArrowRight')
+  await page.getByText('Your average over the last 6 months: £1,020 a month.').waitFor()
+  const focused = await page.evaluate(() => document.activeElement?.getAttribute('type'))
+  if (focused !== 'radio') errors.push(`[${vpName}] focus left the radio group (${focused})`)
+  if (sent.at(-1) !== 'average') errors.push(`[${vpName}] ArrowRight sent ${sent.at(-1)}`)
+  await page.screenshot({ path: `${OUT}/spending-average-${vpName}.png`, fullPage: true })
+  console.log(`shot spending-average-${vpName}`)
+  // The choice survives a reload ("None" is gone: owner, 2026-10-15, T-12-0).
+  await page.reload({ waitUntil: 'networkidle' })
+  await openTarget()
+  await page.getByText('Your average over the last 6 months: £1,020 a month.').waitFor()
+  if (!(await page.getByRole('radio', { name: 'Average past spending' }).isChecked())) errors.push(`[${vpName}] Average did not persist`)
+  if (sent.at(-1) !== 'average') errors.push(`[${vpName}] after a reload it sent ${sent.at(-1)}`)
+  await page.evaluate(() => { localStorage.removeItem('wealth.target'); localStorage.removeItem('wealth.spendingSource') })
+  await page.unroute('**/api/v1/analytics/net-worth-projection*')
+}
+
+// T-11-6b (ux N-3, "Lines on"): key rows switch lines, each drawn line is
+// named at its right end, and the choice survives a reload.
+async function checkWealthLines(page, vpName) {
+  await page.goto(`${BASE}/networth`, { waitUntil: 'networkidle' })
+  await page.evaluate(() => localStorage.removeItem('wealth.lines'))
+  await page.reload({ waitUntil: 'networkidle' })
+  for (const name of [/^Cash, /, /^Debt, /]) await page.getByRole('button', { name }).click()
+  await page.reload({ waitUntil: 'networkidle' })
+  // Recharts draws lines left to right and adds labels when that ends.
+  await page.waitForTimeout(2000)
+  const cash = page.getByRole('button', { name: /^Cash, / })
+  if ((await cash.getAttribute('aria-pressed')) !== 'true') errors.push(`[${vpName}] Cash line choice did not persist`)
+  for (const label of ['Cash', 'Debt', 'Net worth']) {
+    if (!(await page.locator('svg text', { hasText: new RegExp(`^${label}$`) }).count())) {
+      errors.push(`[${vpName}] no end label for the ${label} line`)
+    }
+  }
+  await cash.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: `${OUT}/networth-lines-${vpName}.png`, fullPage: true })
+  console.log(`shot networth-lines-${vpName}`)
+  await page.evaluate(() => localStorage.removeItem('wealth.lines'))
+}
+
+const BOTH = ['desktop', 'mobile'] // a custom size runs these too
+const ALL = viewports.map(([name]) => name)
+/** [check name, sizes it runs at, the check] */
+const checks = [
+  ...pages.map(([name, path]) => [name, ALL, (page, vp) => pageShot(page, vp, name, path)]),
+  ...Object.entries(statementStates).map(([state, body]) =>
+    [`card-statement-${state}`, BOTH, (page, vp) => cardStatement(page, vp, state, body)]),
+  ['plan', ALL, checkPlan],
+  ['card-links', BOTH, checkCardLinks],
+  ['account-filter', ['desktop'], checkAccountFilter],
+  ['loan-form', BOTH, checkLoanForm],
+  ['everyday-spending', BOTH, checkEverydaySpending],
+  ['wealth-lines', BOTH, checkWealthLines],
+]
+
+const onlyChecks = []
+const onlySizes = []
+for (const arg of process.argv.slice(2)) {
+  const custom = /^(\d+)x(\d+)$/.exec(arg)
+  if (custom) viewports.push([arg, { width: Number(custom[1]), height: Number(custom[2]) }])
+  if (custom || ALL.includes(arg)) onlySizes.push(arg)
+  else if (checks.some(([name]) => name === arg)) onlyChecks.push(arg)
+  else {
+    console.error(`Unknown check or size: ${arg}\nChecks: ${checks.map(([name]) => name).join(' ')}\nSizes: ${ALL.join(' ')} or e.g. 320x700`)
+    process.exit(2)
+  }
+}
+const jobs = checks
+  .filter(([name]) => !onlyChecks.length || onlyChecks.includes(name))
+  .flatMap(([name, sizes, check]) => viewports
+    .filter(([vp]) => (onlySizes.length ? onlySizes.includes(vp) : true) && (sizes.includes(vp) || !ALL.includes(vp)))
+    .map(([vp, viewport]) => ({ name, vp, viewport, check })))
+if (!jobs.length) {
+  console.error('No check runs at that size.')
+  process.exit(2)
+}
+
+// One Chrome for all: a process per worker was about 5 times slower.
+const browser = await chromium.launch({ channel: 'chrome', headless: true })
+const queue = [...jobs]
+await Promise.all(Array.from({ length: Math.min(jobs.length, Number(process.env.JOBS) || 8) }, async () => {
+  for (let job = queue.shift(); job; job = queue.shift()) {
+    const { name, vp, viewport, check } = job
+    await withPage(vp, viewport, check).catch((err) => errors.push(`[${vp}] ${name} did not finish: ${err.message}`))
+  }
+}))
 await browser.close()
 if (errors.length) {
-  console.log('\nCONSOLE ERRORS:')
+  console.log('\nERRORS:')
   for (const e of errors) console.log(' -', e)
+  process.exitCode = 1
 } else {
-  console.log('\nNo console errors.')
+  console.log(`\nNo console errors (${jobs.length} checks).`)
 }

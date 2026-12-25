@@ -17,6 +17,12 @@ CALENDAR_EDGE_DAYS = [
     date(2026, 11, 15),
     date(2026, 11, 30),
     date(2027, 1, 1),
+    # Two monthly dates fit in 30 days around a short month.
+    date(2027, 1, 29),
+    date(2027, 1, 31),
+    date(2027, 2, 26),
+    date(2027, 2, 28),
+    date(2027, 3, 30),
     date(2028, 2, 29),
 ]
 

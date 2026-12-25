@@ -14,6 +14,7 @@ import pytest
 
 from app.models import Account, AccountSetting, CommitmentRule, CommitmentStatus, User
 from app.services import analytics_service as svc
+from tests.clock import CALENDAR_EDGE_DAYS
 
 
 def _user(db):
@@ -106,10 +107,13 @@ class TestCountedOnce:
         assert _committed(db_session, user) == Decimal("400")
         assert [e[0] for e in _forecast_events(db_session, user)] == ["repayment"]
 
-    def test_unrelated_commitments_are_untouched(self, db_session):
+    @pytest.mark.parametrize("day", CALENDAR_EDGE_DAYS, ids=str)
+    def test_unrelated_commitments_are_untouched(self, db_session, day, today_is):
+        today_is(day)
         user = _setup(db_session)
         _amex(db_session, user)
-        _commitment(db_session, user, "Rent", "1200", in_days=2)
+        # 3 days out: next month's rent is at least 31 days away, past the window.
+        _commitment(db_session, user, "Rent", "1200", in_days=3)
         _commitment(db_session, user, "Amex cashback", "5", in_days=20, direction="income")  # also payday
         assert _committed(db_session, user) == Decimal("1600")  # rent + amex repayment
         kinds = sorted(e[0] for e in _forecast_events(db_session, user))
@@ -154,13 +158,16 @@ class TestOnlyTheCoveredPaymentsAreDropped:
 
 
 class TestSurfacesAgree:
-    def test_summary_and_forecast_count_the_same_outflow(self, db_session):
+    @pytest.mark.parametrize("day", CALENDAR_EDGE_DAYS, ids=str)
+    def test_summary_and_forecast_count_the_same_outflow(self, db_session, day, today_is):
+        today_is(day)
         user = _setup(db_session)
         _monzo_flex(db_session, user)
         _amex(db_session, user)
         _commitment(db_session, user, "MONZO FLEX", "300")
         _commitment(db_session, user, "AMERICAN EXP 3773", "400", in_days=4)
-        _commitment(db_session, user, "Rent", "1200", in_days=2)
+        # 3 days out: next month's rent is at least 31 days away, past the window.
+        _commitment(db_session, user, "Rent", "1200", in_days=3)
         _commitment(db_session, user, "Barclaycard", "150", in_days=5)  # no card set up
         s = svc.get_summary(db_session, user)
         # No payday configured: both windows end at today + 30, and nothing

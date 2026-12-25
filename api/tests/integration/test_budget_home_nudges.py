@@ -96,9 +96,9 @@ def test_an_early_pace_nudge(client, db_session):
         rule.next_date = TODAY - timedelta(days=6)  # 7 days into a ~30-day cycle
         w.db.commit()
     w.as_user(payday_recent)
-    w.create("Groceries", 300)  # 80 spent after 7 days: pace ~70, ahead
+    w.create("Groceries", 250)  # 80 spent after 7 days: pace 56 to 63 (28 to 31-day cycle), ahead
     [nudge] = _nudges(w)
-    assert nudge["body"].startswith("Groceries is ahead of pace: £80 of £300 with ")
+    assert nudge["body"].startswith("Groceries is ahead of pace: £80 of £250 with ")
 
 
 def test_under_pace_no_nudge(w):

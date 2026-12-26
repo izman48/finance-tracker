@@ -12,6 +12,7 @@ from app.core.config import get_settings
 from app.core.psu_ip import current_psu_ip
 from app.core.security import create_oauth_state
 from app.models import User, Account, Transaction, BankConnection
+from app.services import categorization
 from app.services.categorization import category_from_provider
 from app.services.provider_statements import log_statement_field_coverage, statement_owes, store_provider_statement
 
@@ -36,6 +37,8 @@ TRANSACTIONS_TIMEOUT = httpx.Timeout(TRANSACTIONS_TIMEOUT_SECONDS)
 # from the UTC date, 89 days landed on day 90 between 00:00 and 01:00 BST).
 FALLBACK_DAYS = 88
 BANK_TZ = ZoneInfo("Europe/London")
+# Transaction ids per duplicate check, so a long history isn't one huge query.
+ID_CHUNK = 1000
 
 
 def _utcnow() -> datetime:
@@ -46,6 +49,38 @@ def _fallback_from() -> datetime:
     """Midnight, London time, FALLBACK_DAYS before today's London date."""
     bank_today = _utcnow().astimezone(BANK_TZ).date()
     return datetime.combine(bank_today - timedelta(days=FALLBACK_DAYS), time.min, tzinfo=BANK_TZ)
+
+
+def _unseen_transactions(db: Session, account_id, tl_transactions: list[dict[str, Any]]) -> list[Transaction]:
+    """The fetched transactions not stored yet, as rows not added to the
+    session. external_id is unique across all users, so an id any account
+    holds is skipped, and one repeated in the fetch is taken once. Selects
+    only the id: another user's row can't be decrypted here."""
+    ids = list({tl_tx["transaction_id"] for tl_tx in tl_transactions})
+    seen: set[str] = set()
+    for start in range(0, len(ids), ID_CHUNK):
+        chunk = ids[start:start + ID_CHUNK]
+        seen.update(ext for (ext,) in db.query(Transaction.external_id).filter(Transaction.external_id.in_(chunk)))
+
+    new = []
+    for tl_tx in tl_transactions:
+        if tl_tx["transaction_id"] in seen:
+            continue
+        seen.add(tl_tx["transaction_id"])
+        # TrueLayer's transaction_type is uppercase, our enum lowercase.
+        tx_type = tl_tx.get("transaction_type", "DEBIT").lower()
+        new.append(Transaction(
+            account_id=account_id,
+            external_id=tl_tx["transaction_id"],
+            transaction_type=tx_type,
+            amount=abs(float(tl_tx["amount"])),
+            currency=tl_tx.get("currency", "GBP"),
+            description=tl_tx.get("description", ""),
+            merchant_name=tl_tx.get("merchant_name"),
+            category=category_from_provider(tl_tx.get("transaction_category"), tx_type),
+            transaction_date=datetime.fromisoformat(tl_tx["timestamp"].replace("Z", "+00:00")),
+        ))
+    return new
 
 
 def _data_headers(access_token: str) -> dict[str, str]:
@@ -652,7 +687,7 @@ class TrueLayerService:
             days, from_date = FALLBACK_DAYS, _fallback_from()
         to_date = datetime.now(timezone.utc)
         new_count = 0
-        new_transactions: list[Transaction] = []
+        rules_error: Exception | None = None
 
         logger.info(f"Syncing transactions from {from_date.date()} to {to_date.date()} ({days} days)")
 
@@ -670,48 +705,28 @@ class TrueLayerService:
                     failures.append(e)
                 continue
 
-            for tl_tx in tl_transactions:
-                # Dedupe on external_id. Select only the id: loading the full
-                # row would decrypt its user-encrypted columns, which fails if
-                # the id collides with a row owned by another user.
-                existing = (
-                    db.query(Transaction.id)
-                    .filter(Transaction.external_id == tl_tx["transaction_id"])
-                    .first()
-                )
-
-                if existing:
-                    continue  # Skip existing transactions
-
-                # Create new transaction
-                # Convert TrueLayer's uppercase transaction_type to our lowercase enum
-                tx_type = tl_tx.get("transaction_type", "DEBIT").lower()
-
-                transaction = Transaction(
-                    account_id=account.id,
-                    external_id=tl_tx["transaction_id"],
-                    transaction_type=tx_type,
-                    amount=abs(float(tl_tx["amount"])),
-                    currency=tl_tx.get("currency", "GBP"),
-                    description=tl_tx.get("description", ""),
-                    merchant_name=tl_tx.get("merchant_name"),
-                    category=category_from_provider(tl_tx.get("transaction_category"), tx_type),
-                    transaction_date=datetime.fromisoformat(
-                        tl_tx["timestamp"].replace("Z", "+00:00")
-                    ),
-                )
-                db.add(transaction)
-                new_transactions.append(transaction)
-                new_count += 1
+            new = _unseen_transactions(db, account.id, tl_transactions)
+            if new:
+                # User-defined rules beat TrueLayer's generic categories. They
+                # run before the rows are saved: a commit expires them, and
+                # each would be read back on its own.
+                before = [(tx.category, tx.counts_as_override) for tx in new]
+                try:
+                    with db.begin_nested():  # a failed query must not abort the save below
+                        categorization.apply_rules(db, bank_connection.user_id, new)
+                except Exception as e:
+                    # The rows are saved without them; raised after the last account.
+                    rules_error = rules_error or e
+                    for tx, (category, counts_as) in zip(new, before):
+                        tx.category, tx.counts_as_override = category, counts_as
+                db.add_all(new)
+                new_count += len(new)
             # Committed per account (sec, T-08-24): a later account's failure
             # can't roll back one that synced.
             db.commit()
 
-        # User-defined rules beat TrueLayer's generic categories.
-        if new_transactions:
-            from app.services import categorization
-
-            categorization.apply_rules(db, bank_connection.user_id, new_transactions)
+        if rules_error:
+            raise rules_error
 
         # Every account failed: the connection failed. An account the bank
         # doesn't offer transactions for (501, Revolut) isn't a failure, so a

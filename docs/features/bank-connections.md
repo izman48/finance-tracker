@@ -14,7 +14,7 @@ and transactions).
 | `GET /api/v1/banking/connections/{connection_id}/reconnect` | `CurrentUser` | Auth URL pre-selecting the provider. |
 | `GET /api/v1/banking/callback` | signed state | Exchanges the code, upserts the connection by provider, runs the first accounts sync and a 730-day history sync, redirects to `/dashboard?bank_connected=…`. |
 | `GET /api/v1/banking/status` | `CurrentUser` | Per-connection expiry and last sync. |
-| `POST /api/v1/banking/disconnect` | `CurrentUser` | Revokes each access token (best effort), deletes every connection. |
+| `POST /api/v1/banking/disconnect` | `CurrentUser` | Revokes each access token (best effort), then deletes those connections in one statement; the database's cascades take the rest, so no transaction is read or decrypted. |
 | `DELETE /api/v1/banking/connections/{connection_id}` | `CurrentUser` | Same for one connection. |
 
 **Tables**: `bank_connections` (encrypted `provider_id`, `provider_name`,
@@ -30,7 +30,7 @@ Home first-run panel (`OverviewPage`), Cashflow (`DashboardPage` handles
 `?bank_connected=`), `/callback` (`CallbackPage`, a frontend fallback only).
 
 **Tests**: `api/tests/integration/test_bank_reauth.py`,
-`test_callback_logs.py`, `test_psu_ip_header.py`, `test_oauth.py` (MCP
+`test_disconnect_bank.py`, `test_callback_logs.py`, `test_psu_ip_header.py`, `test_oauth.py` (MCP
 refused).
 
 ## Touchpoints
@@ -48,5 +48,5 @@ refused).
 | 9 Bank sync | The callback runs the first sync. |
 | 10 Home | First-run "Connect bank" panel. Owned by Wealth. |
 | 11 UI routes | `/callback`. |
-| 12 Tests | listed above; no functional test of disconnect (gap). |
+| 12 Tests | listed above; disconnect in `test_disconnect_bank.py` (exactly which rows go, foreign ids, rollback, cost). |
 | 13 Docs | `TRUELAYER_GUIDE.md` (partly stale). |

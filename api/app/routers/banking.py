@@ -958,10 +958,15 @@ async def disconnect_all_banks(
     ).all()
 
     # Revoke each token at TrueLayer before removing the connection (best-effort),
-    # then delete (cascade handles accounts and transactions).
+    # then delete those connections in one statement. The database's cascades
+    # remove the accounts and transactions; db.delete() would first load and
+    # decrypt every one.
     for connection in connections:
         await truelayer_service.revoke_connection(connection.access_token, connection.refresh_token)
-        db.delete(connection)
+    db.query(BankConnection).filter(
+        BankConnection.id.in_([connection.id for connection in connections]),
+        BankConnection.user_id == current_user.id,
+    ).delete(synchronize_session=False)
 
     deleted_count = len(connections)
     db.commit()
@@ -1000,7 +1005,11 @@ async def disconnect_specific_bank(
     # Revoke the token at TrueLayer before deleting (best-effort)
     provider_name = connection.provider_name
     await truelayer_service.revoke_connection(connection.access_token, connection.refresh_token)
-    db.delete(connection)
+    # The database's cascades remove its accounts and transactions, unread.
+    db.query(BankConnection).filter(
+        BankConnection.id == connection_id,
+        BankConnection.user_id == current_user.id,
+    ).delete(synchronize_session=False)
     db.commit()
 
     logger.info(f"Disconnected {provider_name} for user {current_user.id}")

@@ -3,11 +3,13 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import event
 
-from app.models import Account, Asset, AssetFlow, AssetValuation, Transaction, User
+from app.models import Account, AccountSetting, Asset, AssetFlow, AssetValuation, Transaction, User
 from app.models import CommitmentRule
 from app.models.commitment_rule import CommitmentStatus
 from app.services import analytics_service as svc
+from app.services.analytics.net_worth import _earliest_data_date
 from tests.clock import CALENDAR_EDGE_DAYS, TODAY, earlier_this_month
 
 
@@ -486,6 +488,72 @@ class TestNetWorthHistory:
         history = svc.net_worth_history(db_session, user, months=2)
         assert history[-1]["net_worth"] == Decimal("7100")
         assert history[0]["net_worth"] == Decimal("5100")
+
+
+class TestEarliestDataDate:
+    """The oldest day the user's data reaches: it starts the "all time" row."""
+
+    def test_no_accounts(self, db_session):
+        assert _earliest_data_date(db_session, _user(db_session)) is None
+
+    def test_accounts_without_transactions(self, db_session):
+        user = _user(db_session)
+        for i in range(3):
+            _account(db_session, user, 1, name=f"Empty {i}")
+        assert _earliest_data_date(db_session, user) is None
+
+    def test_oldest_of_many_accounts_some_empty(self, db_session):
+        user = _user(db_session)
+        accounts = [_account(db_session, user, 1, name=f"A{i}") for i in range(25)]
+        for i, account in enumerate(accounts[:20]):
+            _tx(db_session, account, 1, TODAY - timedelta(days=(i * 7) % 20))
+            _tx(db_session, account, 1, TODAY - timedelta(days=30 + (i * 7) % 20))
+        assert _earliest_data_date(db_session, user) == TODAY - timedelta(days=49)
+
+    def test_ignores_excluded_accounts_and_other_users(self, db_session):
+        user, other = _user(db_session), _user(db_session)
+        account = _account(db_session, user, 1)
+        excluded = _account(db_session, user, 1, name="Excluded")
+        db_session.add(AccountSetting(user_id=user.id, account_id=excluded.id, role="excluded"))
+        _tx(db_session, account, 1, TODAY - timedelta(days=10))
+        _tx(db_session, excluded, 1, TODAY - timedelta(days=500))
+        _tx(db_session, _account(db_session, other, 1, name="Other"), 1, TODAY - timedelta(days=900))
+        assert _earliest_data_date(db_session, user) == TODAY - timedelta(days=10)
+
+    @pytest.mark.parametrize("hour, minute", [(0, 0), (23, 30)])
+    def test_keeps_the_stored_day_at_either_end_of_it(self, db_session, hour, minute):
+        user = _user(db_session)
+        tx = _tx(db_session, _account(db_session, user, 1), 1, date(2026, 6, 15))
+        tx.transaction_date = datetime(2026, 6, 15, hour, minute, tzinfo=timezone.utc)
+        db_session.commit()
+        assert _earliest_data_date(db_session, user) == date(2026, 6, 15)
+
+    def test_reads_the_oldest_row_of_each_account_in_one_query(self, db_session):
+        """Sorting several accounts' rows by date, or one min() over them all,
+        makes Postgres walk the date index through every other user's older
+        rows. SQLite plans differently, so this pins the query's shape: one
+        lookup by account, however many accounts there are."""
+        user = _user(db_session)
+        for i in range(25):
+            _tx(db_session, _account(db_session, user, 1, name=f"A{i}"), 1, TODAY)
+        user.id  # reload the user now, outside the recording
+        seen: list[str] = []
+        engine = db_session.get_bind()
+
+        def record(_conn, _cursor, statement, *_args):
+            if "transaction_date" in statement:
+                seen.append(" ".join(statement.split()))
+
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            _earliest_data_date(db_session, user)
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+
+        assert len(seen) == 1
+        assert "ORDER BY" not in seen[0]
+        assert "transactions.account_id = accounts.id" in seen[0]
+        assert "transactions.account_id IN" not in seen[0]
 
 
 class TestNetWorthPosition:

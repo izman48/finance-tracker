@@ -161,20 +161,73 @@ def winning_rule(rules: list[CategoryRule], tx: Transaction) -> CategoryRule | N
     return next((rule for rule in rules if _rule_matches(rule, tx)), None)
 
 
-def categorize(rules: list[CategoryRule], tx: Transaction) -> str | None:
-    """Best-matching category for a transaction, or None. `rules` must be
-    pre-sorted by active_rules()."""
-    rule = winning_rule(rules, tx)
-    return rule.category if rule else None
+class RuleIndex:
+    """`_rule_matches` for many transactions against one rule list: the same
+    answers, but exact rules are a lookup and each distinct text is tried
+    against a rule list once. `rules` must be pre-sorted by active_rules().
 
+    It holds decrypted text, so build one inside the request that uses it and
+    let it go with the request: never store one, nor cache across requests."""
 
-def counts_as_for(rules: list[CategoryRule], tx: Transaction) -> str | None:
-    """Best-matching counts_as reclassification (transfer/card_payment/
-    spending), or None. `rules` must be pre-sorted by active_rules()."""
-    for rule in rules:
-        if rule.counts_as and _rule_matches(rule, tx):
-            return rule.counts_as
-    return None
+    def __init__(self, rules: list[CategoryRule]):
+        self._rules = rules
+        self._exact: dict[str, dict[str, list[int]]] = {"merchant": {}, "description": {}}
+        # (position in `rules`, lowercased contains pattern, regex search or None)
+        self._scan: dict[str, list[tuple]] = {"merchant": [], "description": []}
+        self._memo: dict[tuple, list[int]] = {}
+        for i, rule in enumerate(rules):
+            pattern = rule.pattern.strip()
+            fields = [rule.match_field] if rule.match_field in self._exact else list(self._exact)
+            if rule.match_type == "exact":
+                for field in fields:
+                    self._exact[field].setdefault(pattern.lower(), []).append(i)
+            elif rule.match_type == "contains":
+                for field in fields:
+                    self._scan[field].append((i, pattern.lower(), None))
+            elif rule.match_type == "regex":
+                compiled = _compiled(pattern[:MAX_PATTERN_LENGTH])
+                if compiled is not None:
+                    for field in fields:
+                        self._scan[field].append((i, "", compiled.search))
+
+    def _texts(self, tx: Transaction) -> list[tuple[str, str]]:
+        merchant, description = _fields_for(tx, "any")
+        return [(f, t) for f, t in (("merchant", merchant), ("description", description)) if t]
+
+    def _scan_hits(self, field: str, text: str, before: int, first_only: bool) -> list[int]:
+        """Positions below `before` of the contains and regex rules matching a text."""
+        key = (field, text, before, first_only)
+        hits = self._memo.get(key)
+        if hits is None:
+            hits, lowered = [], text.lower()
+            for i, pattern, search in self._scan[field]:
+                if i >= before:
+                    break
+                if search(text) if search else pattern in lowered:
+                    hits.append(i)
+                    if first_only:
+                        break
+            self._memo[key] = hits
+        return hits
+
+    def first(self, tx: Transaction) -> CategoryRule | None:
+        """The best rule matching a transaction (`winning_rule`). No contains
+        or regex rule below a match already found is tried."""
+        texts = self._texts(tx)
+        best = len(self._rules)
+        for field, text in texts:
+            best = min(best, self._exact[field].get(text.lower(), (best,))[0])
+        for field, text in texts:
+            best = min(self._scan_hits(field, text, best, True), default=best)
+        return self._rules[best] if best < len(self._rules) else None
+
+    def all(self, tx: Transaction) -> list[CategoryRule]:
+        """Every rule matching a transaction, best first."""
+        hits: set[int] = set()
+        for field, text in self._texts(tx):
+            hits.update(self._exact[field].get(text.lower(), ()))
+            hits.update(self._scan_hits(field, text, len(self._rules), False))
+        return [self._rules[i] for i in sorted(hits)]
 
 
 def apply_rules(db: Session, user_id, transactions: list[Transaction]) -> int:
@@ -191,17 +244,21 @@ def apply_rules(db: Session, user_id, transactions: list[Transaction]) -> int:
     # No early-return on empty rules: deleting the last rule must still clear
     # the unlocked counts_as stamps it left behind on the next run.
     rules = active_rules(db, user_id)
+    by_category = RuleIndex(rules)
+    by_counts_as = RuleIndex([r for r in rules if r.counts_as])
 
     changed = 0
     for tx in transactions:
         tx_changed = False
         if not tx.category_locked:
-            category = categorize(rules, tx)
+            rule = by_category.first(tx)
+            category = rule.category if rule else None
             if category and category != tx.category:
                 tx.category = category
                 tx_changed = True
         if not tx.counts_as_locked:
-            counts = counts_as_for(rules, tx)
+            rule = by_counts_as.first(tx)
+            counts = rule.counts_as if rule else None
             if counts != tx.counts_as_override:
                 tx.counts_as_override = counts
                 tx_changed = True

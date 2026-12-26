@@ -157,9 +157,18 @@ status to look at: it passes only if every job passed or, on a PR, was
 skipped as unaffected. A new job must be added to its `needs`
 (check_workflows.py enforces this).
 
+**Waiting for CI or a deploy** (instead of `sleep` loops or `gh run watch`):
+```bash
+scripts/wait-ci.sh pr 123     # the PR's current head; exits at the first failure
+scripts/wait-ci.sh deploy     # origin/main's deploy, matched by commit
+```
+Agents: run it in the background and carry on with other work.
+
 **Visual / mobile check** (dev server must be running):
 ```bash
 cd ui && node scripts/visual-check.mjs   # screenshots every page × 4 viewports
+node scripts/visual-check.mjs plan mobile      # one check at one size, ~4 s: use this while iterating
+node scripts/visual-check.mjs plan 320x700     # any other size, no need to edit the script
 ```
 It mocks the API and reports console errors and any HTTP ≥400. Use it to verify
 UI changes and mobile/iPad layout; screenshots land in `/tmp/ui-shots/`. For a

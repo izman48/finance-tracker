@@ -683,6 +683,22 @@ class TransactionUpdate(BaseModel):
     counts_as: str | None = Field(default=None, pattern="^(spending|transfer|card_payment)$")
 
 
+# The most transactions one bulk category change takes (20 pages of the list).
+BULK_CATEGORY_MAX = 1000
+
+
+class BulkCategoryUpdate(BaseModel):
+    """One category for many transactions; null or "" clears it."""
+
+    transaction_ids: list[uuid.UUID] = Field(min_length=1, max_length=BULK_CATEGORY_MAX)
+    # Required, so a body that forgets it is refused rather than clearing.
+    category: WebCategory | None
+
+
+class BulkCategoryResponse(BaseModel):
+    updated: int  # distinct transactions named, not the ones the rule spread to
+
+
 class TransactionListResponse(BaseModel):
     """Paginated list of transactions."""
 

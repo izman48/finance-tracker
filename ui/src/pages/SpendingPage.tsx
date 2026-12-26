@@ -14,6 +14,7 @@ import AnimatedNumber from '../components/ui/AnimatedNumber'
 import InfoTip from '../components/ui/InfoTip'
 import { useToast } from '../components/ui/Toast'
 import { EXPLAIN } from '../copy/statExplainers'
+import { useFacets } from '../hooks/useFacets'
 import useReveal from '../components/ui/useReveal'
 import BudgetsPanel from '../components/budgets/BudgetsPanel'
 import { CATEGORY_COLORS } from '../lib/categoryColors'
@@ -142,10 +143,6 @@ export default function SpendingPage() {
   const [accounts, setAccounts] = useState<Account[]>([])
   // Each account's role from the summary, to group the account filter (T-10-16).
   const [accountRoles, setAccountRoles] = useState<Map<string, string> | null>(null)
-  const [facets, setFacets] = useState<{ categories: string[]; merchants: string[] }>({
-    categories: [],
-    merchants: [],
-  })
 
   // Filters. Tapping a figure above sets these — the list *is* the drill-down.
   const [drillKind, setDrillKind] = useState<SpendKind | null>(null)
@@ -184,6 +181,11 @@ export default function SpendingPage() {
   const [financeTx, setFinanceTx] = useState<Transaction | null>(null)
   const [showAllMerchants, setShowAllMerchants] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
+  // Reads the whole ledger, so only once something that lists them is open.
+  const { facets, failed: facetsFailed, retry: retryFacets } = useFacets(
+    (showActivity && (showFilters || bulkMode)) || !!sheetTx || !!ruleTx,
+    reloadKey,
+  )
 
   // The breakdown (donut + merchants) tracks the drill: the cash/credit split
   // and the account picker scope it. Category/merchant/search stay list-only so
@@ -301,14 +303,13 @@ export default function SpendingPage() {
     }
   }, [data, excludeCommitments, lens, hideTransfers, hideCardPayments])
 
-  // Accounts + facets (once, refreshed after edits)
+  // Accounts (once, refreshed after edits)
   useEffect(() => {
     bankingAPI.getAccounts().then((res) => setAccounts(res.data)).catch(() => {})
     analyticsAPI
       .getSummary()
       .then((res) => setAccountRoles(new Map((res.data as CashflowSummary).accounts.map((a) => [a.id, a.role]))))
       .catch(() => setAccountRoles(null))
-    bankingAPI.getTransactionFacets().then((res) => setFacets(res.data)).catch(() => {})
   }, [reloadKey])
 
   // The list shares the figures' period unless explicit dates are set, so a
@@ -568,7 +569,17 @@ export default function SpendingPage() {
   const maxCat = breakdownData?.by_category[0]?.total ?? 1
   const scopeLabel = breakdown ? breakdown.label : ''
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
-  const listCategories = Array.from(new Set([...facets.categories])).sort()
+  // The open transaction's own category is always an option, loaded or not.
+  const listCategories = Array.from(
+    new Set([...(facets?.categories ?? []), ...(sheetTx?.category ? [sheetTx.category] : [])]),
+  ).sort()
+  const facetsLoading = !facets && !facetsFailed
+  const facetsError = facetsFailed && (
+    <div role="alert" className="banner-err flex items-center justify-between gap-2 mb-4">
+      <span>Couldn't load your categories and merchants.</span>
+      <button onClick={retryFacets} className="btn-ghost !py-1.5 shrink-0">Try again</button>
+    </div>
+  )
 
   const delta = data && prevTotal != null ? data.total_spent - prevTotal : null
   const deltaEl =
@@ -992,12 +1003,18 @@ export default function SpendingPage() {
                 </div>
               </div>
 
+              {facetsError}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-4">
                 <div>
                   <label className="label">Merchant</label>
-                  <select value={selectedMerchant} onChange={(e) => setSelectedMerchant(e.target.value)} className="input">
-                    <option value="">All merchants</option>
-                    {facets.merchants.map((m) => (
+                  {/* The key builds the full list off-page: adding 20,000 options to a live select takes seconds. */}
+                  <select
+                    key={facets ? 'loaded' : 'empty'}
+                    value={selectedMerchant} onChange={(e) => setSelectedMerchant(e.target.value)}
+                    disabled={facetsLoading} className="input"
+                  >
+                    <option value="">{facetsLoading ? 'Loading…' : 'All merchants'}</option>
+                    {(facets?.merchants ?? (selectedMerchant ? [selectedMerchant] : [])).map((m) => (
                       <option key={m} value={m}>{m}</option>
                     ))}
                   </select>
@@ -1013,7 +1030,8 @@ export default function SpendingPage() {
                 <div>
                   <label className="label">Categories</label>
                   <div className="border border-white/10 rounded-xl p-2 max-h-40 overflow-y-auto bg-white/[0.03]">
-                    {['Uncategorized', ...listCategories].map((category) => {
+                    {facetsLoading && <p className="py-1 px-2 text-sm text-slate-500">Loading…</p>}
+                    {(facetsLoading ? [] : ['Uncategorized', ...listCategories]).map((category) => {
                       const isSelected = selectedCategories.includes(category)
                       return (
                         <label key={category} className="flex items-center py-1 px-2 hover:bg-white/[0.04] rounded-lg cursor-pointer">
@@ -1116,24 +1134,28 @@ export default function SpendingPage() {
                 </div>
               </div>
             ) : (
+              <>
+              {facetsError}
               <div className="flex items-center gap-2">
                 <select
                   value={bulkCategory}
                   onChange={(e) => setBulkCategory(e.target.value)}
+                  disabled={facetsLoading}
                   className="input flex-1"
                 >
-                  <option value="">Uncategorized</option>
+                  <option value="">{facetsLoading ? 'Loading…' : 'Uncategorized'}</option>
                   {listCategories.map((c) => (
                     <option key={c} value={c}>{c}</option>
                   ))}
                 </select>
-                <button onClick={bulkApply} disabled={bulkBusy} className="btn-primary">
+                <button onClick={bulkApply} disabled={bulkBusy || facetsLoading} className="btn-primary">
                   {bulkBusy ? 'Updating…' : `Apply to ${selectedIds.size}`}
                 </button>
                 <button onClick={() => setBulkMode(false)} className="btn-ghost">
                   Cancel
                 </button>
               </div>
+              </>
             )}
           </div>
         )}

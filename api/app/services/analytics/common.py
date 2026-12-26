@@ -1,6 +1,9 @@
 """Shared helpers for the analytics package: dates, decimals, account roles."""
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
+from datetime import timedelta
 from decimal import Decimal
 
 from sqlalchemy.orm import Session
@@ -93,22 +96,61 @@ def is_card_payment_descriptor(tx) -> bool:
     return any(ind in text for ind in CARD_PAYMENT_INDICATORS)
 
 
+_TRANSFER_WINDOW = timedelta(days=3)
+_TRANSFER_TOLERANCE = Decimal("0.01")
+
+
 def detect_internal_transfers(txns: list) -> set:
-    """IDs of debit/credit pairs that look like money moving between own accounts."""
+    """IDs of debit/credit pairs that look like money moving between own
+    accounts: different accounts, amounts at most a penny apart, less than
+    three days apart.
+
+    Compares only legs of matching amounts, never every pair, so the cost
+    follows the number of transactions, not how many share a few days."""
+    debits: dict[Decimal, list] = defaultdict(list)
+    credits: dict[Decimal, list] = defaultdict(list)
+    for t in sorted(txns, key=lambda t: t.transaction_date):
+        if t.transaction_type == "debit":
+            side = debits
+        elif t.transaction_type == "credit":
+            side = credits
+        else:
+            continue
+        side[_d(t.amount)].append((t.transaction_date, t.account_id, t.id))
+
     excluded: set = set()
-    ordered = sorted(txns, key=lambda t: t.transaction_date)
-    for i, a in enumerate(ordered):
-        for b in ordered[i + 1:]:
-            if (b.transaction_date - a.transaction_date).days > 2:
-                break
-            if a.account_id == b.account_id:
-                continue
-            if abs(_d(a.amount) - _d(b.amount)) > Decimal("0.01"):
-                continue
-            if {a.transaction_type, b.transaction_type} == {"debit", "credit"}:
-                excluded.add(a.id)
-                excluded.add(b.id)
+    credit_amounts = sorted(credits)
+    for amount, paid in debits.items():
+        first = bisect_left(credit_amounts, amount - _TRANSFER_TOLERANCE)
+        last = bisect_right(credit_amounts, amount + _TRANSFER_TOLERANCE)
+        for credit_amount in credit_amounts[first:last]:
+            received = credits[credit_amount]
+            excluded.update(_legs_with_a_partner(paid, received))
+            excluded.update(_legs_with_a_partner(received, paid))
     return excluded
+
+
+def _legs_with_a_partner(legs: list, others: list) -> list:
+    """IDs of the `legs` with one of `others` in the window on another
+    account. Both are (date, account, id) in date order; one pass over each."""
+    # Where the account next changes after each of `others`, so a run on the
+    # leg's own account is skipped in one step.
+    end = len(others)
+    next_account = [end] * end
+    for i in range(end - 2, -1, -1):
+        next_account[i] = next_account[i + 1] if others[i][1] == others[i + 1][1] else i + 1
+
+    found = []
+    start = 0
+    for when, account, leg_id in legs:
+        while start < end and when - others[start][0] >= _TRANSFER_WINDOW:
+            start += 1
+        if start == end:
+            break
+        partner = next_account[start] if others[start][1] == account else start
+        if partner < end and others[partner][0] - when < _TRANSFER_WINDOW:
+            found.append(leg_id)
+    return found
 
 
 def is_card_settlement(tx, role: AccountRole | None) -> bool:

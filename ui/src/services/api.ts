@@ -1,7 +1,6 @@
 import type { RepaymentWarning } from '../lib/repaymentWarnings'
 import axios from 'axios'
 import { isAnonymized } from '../lib/anonymize'
-import { sampleResponse } from '../lib/sampleAccount'
 import type { AuditItem, AuditPage } from '../lib/changes'
 import type { BudgetEntry, BudgetsResponse, SuggestResponse } from '../lib/budgets'
 import type { InvestmentGraph } from '../lib/investments'
@@ -21,6 +20,12 @@ const api = axios.create({
     'Content-Type': 'application/json',
   },
 })
+
+// The sample account is only downloaded in demo mode. If that fails twice the
+// read fails: it never falls back to the real API.
+const sampleAccount = () => import('../lib/sampleAccount')
+const loadSample = () => sampleAccount().catch(sampleAccount)
+if (isAnonymized()) loadSample().catch(() => {})
 
 const STARTS_BANK_CONNECTION = /\/banking\/(connect$|connect\?|connections\/[^/]+\/reconnect)/
 
@@ -52,7 +57,7 @@ api.interceptors.request.use((config) => {
       // Short-circuit the network: return sample data from a local adapter, so
       // the real API is never even contacted while anonymized.
       config.adapter = async (cfg) => ({
-        data: sampleResponse(cfg.url ?? '', cfg.params),
+        data: (await loadSample()).sampleResponse(cfg.url ?? '', cfg.params),
         status: 200,
         statusText: 'OK',
         headers: {},

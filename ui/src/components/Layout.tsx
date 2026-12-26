@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { useAuth } from '../hooks/useAuth'
 import { useAnonymize } from '../hooks/useAnonymize'
+import { usePrefetchPages } from '../hooks/usePrefetchPages'
 import AnnouncementBanner from './AnnouncementBanner'
 import ChangePasswordModal from './ChangePasswordModal'
 import DeleteAccountModal from './DeleteAccountModal'
@@ -160,9 +161,14 @@ export default function Layout() {
   const { isAuthenticated, isSyncing } = useAuth()
   const { anonymized, setAnonymized } = useAnonymize()
   const location = useLocation()
+  usePrefetchPages()
 
   // Scroll back to the top on page change (mobile tab switches especially).
+  // Not for the first page: after a reload that keeps its place (reloadScroll).
+  const shown = useRef(location.pathname)
   useEffect(() => {
+    if (shown.current === location.pathname) return
+    shown.current = location.pathname
     window.scrollTo(0, 0)
   }, [location.pathname])
 

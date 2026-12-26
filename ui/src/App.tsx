@@ -4,25 +4,28 @@ import { ToastProvider } from './components/ui/Toast'
 import { ConfirmProvider } from './components/ui/ConfirmDialog'
 import AnonymizeListener from './components/AnonymizeListener'
 import Layout from './components/Layout'
-import HomePage from './pages/HomePage'
-import LoginPage from './pages/LoginPage'
-import RegisterPage from './pages/RegisterPage'
-import ForgotPasswordPage from './pages/ForgotPasswordPage'
-import ResetPasswordPage from './pages/ResetPasswordPage'
-import OverviewPage from './pages/OverviewPage'
-import DashboardPage from './pages/DashboardPage'
-import SpendingPage from './pages/SpendingPage'
-import CommitmentsPage from './pages/CommitmentsPage'
-import RulesPage from './pages/RulesPage'
-import ChangesPage from './pages/ChangesPage'
-import NetWorthPage from './pages/NetWorthPage'
-import InvestmentsGraphPage from './pages/InvestmentsGraphPage'
-import ImportSharedPage from './pages/ImportSharedPage'
-import CallbackPage from './pages/CallbackPage'
-import OAuthConsentPage from './pages/OAuthConsentPage'
-import { PrivacyPage, TermsPage } from './pages/BetaInfoPage'
 import ProtectedRoute from './components/ProtectedRoute'
-import NotFoundPage from './pages/NotFoundPage'
+import {
+  HomePage,
+  LoginPage,
+  RegisterPage,
+  ForgotPasswordPage,
+  ResetPasswordPage,
+  PrivacyPage,
+  TermsPage,
+  OverviewPage,
+  DashboardPage,
+  SpendingPage,
+  CommitmentsPage,
+  NetWorthPage,
+  InvestmentsGraphPage,
+  RulesPage,
+  ChangesPage,
+  ImportSharedPage,
+  OAuthConsentPage,
+  CallbackPage,
+  NotFoundPage,
+} from './lib/pages'
 
 function App() {
   return (

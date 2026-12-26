@@ -13,7 +13,9 @@ echo "$*" >> "$CALLS"
 next() { head -1 "$1"; if [ "$(wc -l < "$1")" -gt 1 ]; then sed -i.bak 1d "$1"; fi; }
 case "$1 $2" in
   "pr view") next "$HEADS" ;;
-  "run list") line="$(next "$STATES")"; [ "$line" = ERROR ] && exit 1; echo "$line" ;;
+  "run list") line="$(next "$STATES")"; [ "$line" = ERROR ] && exit 1
+    [ "$line" = NONET ] && { echo "gh: no network" >&2; exit 1; }
+    [ "$line" = HANG ] && exec sleep 30; echo "$line" ;;
   "run view") cat "$JOBS" ;;
 esac
 STUB
@@ -37,6 +39,11 @@ t "stops at the first failed job" 1 "still finishing" "7 in_progress " "ui\n" "$
 t "a cancelled run is not a pass" 1 "cancelled" "7 completed cancelled" "" "$A" pr 1
 t "waits for the run to appear" 0 "run 8" "\n\n8 completed success" "" "$A" pr 1
 t "a gh error is retried, not an answer" 0 "run 7" "ERROR\n7 completed success" "" "$A" pr 1
+start=$SECONDS
+WAIT_CALL=1 t "a gh call that hangs is cut off and retried" 0 "run 7" "HANG\n7 completed success" "" "$A" pr 1
+if [ $((SECONDS - start)) -lt 10 ]; then echo "ok   - the hung call did not hold it up"
+else echo "FAIL - the hung call held it up" >&2; failures=$((failures + 1)); fi
+WAIT_TIMEOUT=1 t "giving up says why gh failed" 3 "gh: no network" "NONET" "" "$A" pr 1
 t "a push while waiting stops it" 3 "moved from aaaaaaa to bbbbbbb" "7 in_progress " "" "$A\nbbbbbbbbbbbb" pr 1
 WAIT_TIMEOUT=1 t "gives up in the end" 3 "gave up" "7 in_progress " "" "$A" pr 1
 t "no arguments is a usage error" 2 "wait-ci.sh pr" "" "" "$A"

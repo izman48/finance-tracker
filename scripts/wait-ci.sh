@@ -6,13 +6,27 @@
 #   scripts/wait-ci.sh deploy [commit]   the deploy run of a commit on main
 #                                        (default: origin/main, fetched first)
 # Exits 0 passed, 1 failed (with the failing jobs), 2 usage, 3 timed out or
-# the PR moved on. WAIT_POLL (default 5) and WAIT_TIMEOUT (default 900) are
-# seconds. Tests: scripts/test-wait-ci.sh.
+# the PR moved on. WAIT_POLL (default 5), WAIT_TIMEOUT (default 900) and
+# WAIT_CALL (default 30, the longest one gh call may take) are seconds. Tests: scripts/test-wait-ci.sh.
 set -euo pipefail
 
 usage() { sed -n '5,7p' "$0" | sed 's/^# *//' >&2; exit 2; }
 POLL="${WAIT_POLL:-5}"
 TIMEOUT="${WAIT_TIMEOUT:-900}"
+CALL="${WAIT_CALL:-30}"
+errors="$(mktemp)"
+trap 'rm -f "$errors"' EXIT
+
+# gh has no timeout, and a call caught by a dropped connection or a sleeping
+# laptop can hang for good. macOS has no timeout(1), hence perl; KILL because
+# Go programs ignore ALRM.
+gh() {
+  perl -e 'my $t = shift; my $pid = fork // die "fork: $!";
+    if (!$pid) { exec "gh", @ARGV or exit 127 }
+    $SIG{ALRM} = sub { kill "KILL", $pid; print STDERR "gh $ARGV[0] $ARGV[1]: no answer after ${t}s\n"; exit 124 };
+    alarm $t; waitpid $pid, 0; exit($? ? 1 : 0)' "$CALL" "$@"
+}
+
 workflow=""
 case "${1:-}" in
   pr)
@@ -39,7 +53,7 @@ failed_jobs() {
 short="${sha:0:7}"
 while [ "$SECONDS" -lt "$TIMEOUT" ]; do
   # A network blip is not an answer: try again on the next poll.
-  state="$(run_state 2>/dev/null)" || state=""
+  state="$(run_state 2>"$errors")" || state=""
   read -r id status conclusion <<<"$state" || true
   if [ -n "${id:-}" ]; then
     if [ "$status" = completed ]; then
@@ -62,4 +76,5 @@ while [ "$SECONDS" -lt "$TIMEOUT" ]; do
   sleep "$POLL"
 done
 echo "gave up after ${TIMEOUT}s waiting for $workflow on $short" >&2
+cat "$errors" >&2 # the last lookup's error, if it failed
 exit 3

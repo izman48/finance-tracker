@@ -28,8 +28,10 @@ field-presence booleans per provider id only, plus `statement_owes` (after the s
 logs otherwise don't), `services/sync_lock.py`, `services/sync_status.py`,
 `core/rate_limit.py` (`user_in_flight`).
 
-**What runs on new transactions**: `categorization.apply_rules`. Everything
-else (commitments, forecast, spending, budgets) is computed on the next read.
+**What runs on new transactions**: `categorization.apply_rules`, per account
+and before its rows are saved (a rules error is raised after the last account;
+the rows are saved without them). Duplicates are found by `external_id` in
+batches (`ID_CHUNK`), ids only, never a query per transaction. Everything else (commitments, forecast, spending, budgets) is computed on the next read.
 
 **UI**: `hooks/useAuth.tsx` (365 days after login and on stale resume),
 `NetWorthPage` (1825 days), `DashboardPage` (90 days), `BudgetsPanel` (reads
@@ -40,7 +42,7 @@ sync-status for its freshness line).
 **Tests**: `api/tests/integration/test_bank_sync_api.py`,
 `test_sync_lock.py`, `test_sync_budget.py` (the 45 s time budget, not
 budgets), `test_sync_per_account.py`, `test_sync_revolut_amex.py`,
-`test_sync_window.py`, `test_sync_status.py`, `test_psu_ip_header.py`;
+`test_sync_window.py`, `test_sync_query_count.py`, `test_sync_status.py`, `test_psu_ip_header.py`;
 `api/mcp/tests/test_bank_sync_tool.py`, `test_sync_status.py`.
 
 ## Touchpoints

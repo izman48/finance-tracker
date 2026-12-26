@@ -58,10 +58,16 @@ jobs:
               - 'deploy/**'
               - 'docker-compose.prod.yml'
 
+  # Three jobs, each running the tests that hash to it (api/tests/shard.py).
+  # The index and total come from the matrix itself, so they can't disagree.
   api:
     needs: changes
     if: needs.changes.outputs.api == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
     permissions:
       contents: read
     steps:
@@ -76,7 +82,9 @@ jobs:
           cache-from: type=gha,scope=api-test
           cache-to: type=gha,mode=max,scope=api-test
       - name: Run API tests (in parallel, one in-memory database per worker)
-        run: docker compose --profile test run --rm test
+        env:
+          TEST_SHARD: ${{ strategy.job-index }}/${{ strategy.job-total }}
+        run: docker compose --profile test run --rm -e TEST_SHARD test
 
   mcp:
     needs: changes

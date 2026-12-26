@@ -5,6 +5,7 @@ import { analyticsAPI, bankingAPI, TransactionQuery } from '../services/api'
 import { Account, CashflowSummary, Transaction } from '../types'
 import { accountOptionGroups } from '../lib/accountOptions'
 import { gbp, money, dateDMY } from '../lib/format'
+import { fetchWholeLedger } from '../lib/ledgerExport'
 import MonthlySpendingChart from '../components/MonthlySpendingChart'
 import TransactionDetailSheet from '../components/TransactionDetailSheet'
 import AddRuleModal from '../components/AddRuleModal'
@@ -507,16 +508,10 @@ export default function SpendingPage() {
         include_excluded: true,
         sort: 'date',
         sort_dir: 'desc',
-        page_size: 100,
       }
-      const all: Transaction[] = []
-      let p = 1
-      for (;;) {
-        const res = await bankingAPI.getTransactions({ ...exportQuery, page: p })
-        all.push(...res.data.items)
-        if (all.length >= res.data.total || res.data.items.length === 0) break
-        p += 1
-      }
+      const all = await fetchWholeLedger((page, page_size) =>
+        bankingAPI.getTransactions({ ...exportQuery, page, page_size }).then((res) => res.data),
+      )
       const countsAs = (tx: Transaction) =>
         tx.transaction_type === 'credit'
           ? 'income'

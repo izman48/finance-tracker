@@ -10,7 +10,7 @@ per-transaction edits (category, sub-category, "counts as").
 
 | Route | Auth | Notes |
 |---|---|---|
-| `GET /api/v1/banking/transactions` | `CurrentUserOrMcpRead` | Filters run in Python (encrypted columns). Adds computed `excluded_reason`, `is_commitment`, `is_financed`, and the paid-back fields (`paid_back_amount` on debits, `paid_back_marks` on both sides; see [paid-back.md](paid-back.md)). `kind` = spend, cash, credit, money_out. |
+| `GET /api/v1/banking/transactions` | `CurrentUserOrMcpRead` | Sorted by date with only account, date, type or category filters, it counts and pages in SQL and decrypts the page plus the rows within three days of it (for transfer pairs); any other filter, or sorting by amount, reads the whole range and filters in Python (encrypted columns). Equal dates are ordered by id. `page_size` up to 5,000 for the web app (the CSV export), 100 for Claude. Adds computed `excluded_reason`, `is_commitment`, `is_financed`, and the paid-back fields (`paid_back_amount` on debits, `paid_back_marks` on both sides; see [paid-back.md](paid-back.md)). `kind` = spend, cash, credit, money_out. |
 | `POST /api/v1/banking/transactions/search` | `CurrentUserOrMcpRead` | 10/min per user, one at a time, capped window. |
 | `GET /api/v1/banking/transactions/facets` | `CurrentUser` | |
 | `PATCH /api/v1/banking/transactions/{transaction_id}` | `CurrentUser` | `category` learns a rule (`learn_and_apply`); null or "" clears it and forgets the rule (T-12-12); category/subcategory up to 100 visible characters (422); `counts_as` sets a locked override. |
@@ -23,7 +23,8 @@ migration backup table `category_backfill_t08_1` exists (not ORM-mapped).
 `services/categorization.py`, `services/analytics/spending.py`
 (`classify_noise`, `financed_transaction_ids`).
 
-**UI**: `SpendingPage` (list, CSV export, bulk category, facets),
+**UI**: `SpendingPage` (list, CSV export through `lib/ledgerExport.ts`, which
+saves a file only when every row arrived, bulk category, facets),
 `TransactionDetailSheet` (edits, mark recurring, pay on finance, and its
 "Paid back" section, `PaidBackSection`: each mark Claude made with its
 marker and Undo, the credit's unmarked part or the spend's "£110.00 of
@@ -33,10 +34,11 @@ to `/insights`.
 **MCP**: `recent_transactions`, `search_transactions`.
 
 **Tests**: `api/tests/integration/test_transactions_endpoint.py`,
-`test_transaction_search.py`, `test_transaction_search_cost.py`,
+`test_transactions_paging.py`, `test_transaction_search.py`, `test_transaction_search_cost.py`,
 `test_provider_category_endpoints.py`;
 `api/tests/unit/test_transaction_search_window.py`, `test_counts_as.py`,
-`test_transfer_category.py`; `api/mcp/tests/test_search_transactions.py`.
+`test_transfer_category.py`; `api/mcp/tests/test_search_transactions.py`;
+`ui/src/lib/ledgerExport.test.ts`.
 
 ## Touchpoints
 

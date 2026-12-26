@@ -7,6 +7,37 @@ const GBP0 = new Intl.NumberFormat('en-GB', {
   maximumFractionDigits: 0,
 })
 
+// Building an Intl formatter costs far more than using one, and so does
+// toLocaleDateString with options (it builds one inside): keep one of each.
+const byCurrency = new Map([['GBP', GBP]])
+function currencyFormat(currency: string) {
+  let format = byCurrency.get(currency)
+  if (!format) {
+    format = new Intl.NumberFormat('en-GB', { style: 'currency', currency })
+    byCurrency.set(currency, format)
+  }
+  return format
+}
+
+/** toLocaleDateString('en-GB', options) with one kept formatter. A kept
+ *  formatter is stuck in the time zone it was built in, so this one prints UTC
+ *  and is handed the local clock: it follows a device that changes zone. */
+export function localDateFormat(options: Intl.DateTimeFormatOptions) {
+  const format = new Intl.DateTimeFormat('en-GB', { ...options, timeZone: 'UTC' })
+  return (date: Date) => {
+    const local = new Date(0)
+    local.setUTCFullYear(date.getFullYear(), date.getMonth(), date.getDate())
+    local.setUTCHours(date.getHours(), date.getMinutes())
+    // format() throws on an invalid date; toLocaleDateString says this.
+    return Number.isNaN(local.getTime()) ? 'Invalid Date' : format.format(local)
+  }
+}
+
+export const dayMonth = localDateFormat({ day: 'numeric', month: 'short' })
+export const dayMonthYear = localDateFormat({ day: 'numeric', month: 'short', year: 'numeric' })
+const paddedDayMonthYear = localDateFormat({ day: '2-digit', month: 'short', year: 'numeric' })
+const monthYear = localDateFormat({ month: 'short', year: '2-digit' })
+
 /** £1,234.56 — pennies included (lists, exact figures). */
 export const gbp = (n: number) => GBP.format(n)
 
@@ -30,31 +61,31 @@ export const changeTone = (change: number) =>
 /** Any-currency, null-tolerant variant for optional balances. */
 export function money(amount: number | null | undefined, currency = 'GBP') {
   if (amount === null || amount === undefined) return 'N/A'
-  return new Intl.NumberFormat('en-GB', { style: 'currency', currency }).format(amount)
+  return currencyFormat(currency).format(amount)
 }
 
 /** "1 Jul" */
 export function dateDayMonth(date: string | null | undefined) {
   if (!date) return '—'
-  return new Date(date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+  return dayMonth(new Date(date))
 }
 
 /** "1 Jul 2026" */
 export function dateLong(date: string | null | undefined) {
   if (!date) return '—'
-  return new Date(date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+  return dayMonthYear(new Date(date))
 }
 
 /** "01 Jul 2026" — 2-digit day (transaction tables). */
 export function dateDMY(date: string | null | undefined) {
   if (!date) return '—'
-  return new Date(date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+  return paddedDayMonthYear(new Date(date))
 }
 
 /** "Jul 26" from a "YYYY-MM" key. */
 export function monthLabel(ym: string) {
   const [y, m] = ym.split('-').map(Number)
-  return new Date(y, m - 1, 1).toLocaleDateString('en-GB', { month: 'short', year: '2-digit' })
+  return monthYear(new Date(y, m - 1, 1))
 }
 
 /** "just now" / "5m ago" / "3h ago" / "2d ago" */

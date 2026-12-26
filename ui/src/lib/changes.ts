@@ -9,7 +9,7 @@
  */
 import axios from 'axios'
 import { cadenceLabel } from './cadence'
-import { dateDayMonth, gbp, gbp0 } from './format'
+import { dateDayMonth, dayMonth, dayMonthYear, gbp, gbp0, localDateFormat } from './format'
 import { cleanDisplayName } from './oauthConsent'
 
 export type AuditValue = string | number | boolean | null
@@ -253,16 +253,13 @@ export function clientText(name: string | null): { text: string; title: string |
   return { text: `via ${shown}`, title: clean }
 }
 
+const hourMinute = localDateFormat({ hour: '2-digit', minute: '2-digit' })
+
 /** "12 Oct, 14:32" in local time; the year is added when it isn't this year. */
 export function metaTime(iso: string, now: Date = new Date()): string {
   const d = new Date(iso)
-  const day = d.toLocaleDateString('en-GB', {
-    day: 'numeric',
-    month: 'short',
-    ...(d.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}),
-  })
-  const time = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
-  return `${day}, ${time}`
+  const day = d.getFullYear() === now.getFullYear() ? dayMonth(d) : dayMonthYear(d)
+  return `${day}, ${hourMinute(d)}`
 }
 
 /** Consecutive rows that share a batch id (one change in several steps, e.g. a merge). */

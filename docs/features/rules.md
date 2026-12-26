@@ -50,6 +50,10 @@ rules, so there is nothing to mirror.
 beats regex; longer beats shorter), `apply_rules` (respects per-field locks),
 `learn_and_apply` (one hand-set category) and `set_category` (many at once,
 the ledger read once), one at a time per user (the user row, `FOR UPDATE`).
+`apply_rules` and `rules/impact` match through `RuleIndex` (exact rules by
+lookup, each distinct text tried once per run); it must give `_rule_matches`'
+answers (`test_rule_index.py`) and holds decrypted text, so it never outlives
+the request.
 
 **UI**: `/rules` (`RulesPage`, user menu), `AddRuleModal` (also from
 Spending), `ImportRulePackModal`, `/r/:code` (`ImportSharedPage`).
@@ -87,7 +91,7 @@ context existed. Undos of other fields aren't checked.
 
 **Tests**: `api/tests/integration/test_rules_bulk.py`, `test_rule_writes_api.py`,
 `test_rules_impact.py`, `test_user_encryption.py`, `test_oauth.py`;
-`api/tests/unit/test_rule_engine.py`, `test_provider_category.py`,
+`api/tests/unit/test_rule_engine.py`, `test_rule_index.py`, `test_provider_category.py`,
 `test_category_backfill_migration.py`.
 
 ## Touchpoints

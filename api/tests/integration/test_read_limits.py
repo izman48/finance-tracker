@@ -16,6 +16,7 @@ API = "/api/v1"
     ("/analytics/forecast", "forecast"),
     ("/analytics/spending", "spending"),
     ("/analytics/spending/trend", "spending"),
+    ("/banking/transactions/facets", "facets"),  # decrypts a name per row (web only)
     ("/plan", "plan"),  # T-24-4: decrypts the cycle's ledger (web only)
 ])
 def test_each_read_is_limited_per_user(client, monkeypatch, path, scope):

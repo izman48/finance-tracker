@@ -224,7 +224,8 @@ def rules_impact(
     limit_user("rules-impact", current_user.id)  # decrypts every transaction and rule
     rules = categorization.active_rules(db, current_user.id)
     transactions = (
-        db.query(Transaction)
+        # Only what's read below: each extra encrypted column is a decrypt a row.
+        db.query(Transaction.amount, Transaction.merchant_name, Transaction.description, Transaction.category)
         .join(Account)
         .filter(Account.user_id == current_user.id)
         .all()
@@ -235,13 +236,12 @@ def rules_impact(
         for r in rules
     }
     uncovered: dict[str, dict] = {}
+    index = categorization.RuleIndex(rules)
 
     for tx in transactions:
         amount = _d(tx.amount)
         winner = None
-        for rule in rules:  # already in precedence order
-            if not categorization._rule_matches(rule, tx):
-                continue
+        for rule in index.all(tx):  # in precedence order
             stats[rule.id]["matched"] += 1
             stats[rule.id]["matched_amount"] += amount
             if winner is None and rule.category:

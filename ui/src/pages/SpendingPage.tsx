@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { ArrowDownToLine, ChevronDown, SlidersHorizontal, X } from 'lucide-react'
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts'
 import { analyticsAPI, bankingAPI, TransactionQuery } from '../services/api'
@@ -6,6 +6,7 @@ import { Account, CashflowSummary, Transaction } from '../types'
 import { accountOptionGroups } from '../lib/accountOptions'
 import { BULK_CATEGORY_MAX, BULK_CATEGORY_TOO_MANY, bulkCategoryError } from '../lib/bulkCategory'
 import { gbp, money, dateDMY } from '../lib/format'
+import { fetchWholeLedger } from '../lib/ledgerExport'
 import MonthlySpendingChart from '../components/MonthlySpendingChart'
 import TransactionDetailSheet from '../components/TransactionDetailSheet'
 import AddRuleModal from '../components/AddRuleModal'
@@ -14,6 +15,7 @@ import AnimatedNumber from '../components/ui/AnimatedNumber'
 import InfoTip from '../components/ui/InfoTip'
 import { useToast } from '../components/ui/Toast'
 import { EXPLAIN } from '../copy/statExplainers'
+import { useFacets } from '../hooks/useFacets'
 import useReveal from '../components/ui/useReveal'
 import BudgetsPanel from '../components/budgets/BudgetsPanel'
 import { CATEGORY_COLORS } from '../lib/categoryColors'
@@ -142,15 +144,17 @@ export default function SpendingPage() {
   const [accounts, setAccounts] = useState<Account[]>([])
   // Each account's role from the summary, to group the account filter (T-10-16).
   const [accountRoles, setAccountRoles] = useState<Map<string, string> | null>(null)
-  const [facets, setFacets] = useState<{ categories: string[]; merchants: string[] }>({
-    categories: [],
-    merchants: [],
-  })
 
   // Filters. Tapping a figure above sets these — the list *is* the drill-down.
   const [drillKind, setDrillKind] = useState<SpendKind | null>(null)
-  const [search, setSearch] = useState('')
+  // The search in force. The text being typed lives in SearchBox, so a
+  // keystroke doesn't redraw the page.
   const [debouncedSearch, setDebouncedSearch] = useState('')
+  const searchBox = useRef<SearchBoxHandle>(null)
+  const clearSearch = () => {
+    searchBox.current?.clear()
+    setDebouncedSearch('')
+  }
   const [selectedAccount, setSelectedAccount] = useState('')
   const [selectedCategories, setSelectedCategories] = useState<string[]>([])
   const [selectedMerchant, setSelectedMerchant] = useState('')
@@ -178,6 +182,11 @@ export default function SpendingPage() {
   const [financeTx, setFinanceTx] = useState<Transaction | null>(null)
   const [showAllMerchants, setShowAllMerchants] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
+  // Reads the whole ledger, so only once something that lists them is open.
+  const { facets, failed: facetsFailed, retry: retryFacets } = useFacets(
+    (showActivity && (showFilters || bulkMode)) || !!sheetTx || !!ruleTx,
+    reloadKey,
+  )
 
   // The breakdown (donut + merchants) tracks the drill: the cash/credit split
   // and the account picker scope it. Category/merchant/search stay list-only so
@@ -295,20 +304,14 @@ export default function SpendingPage() {
     }
   }, [data, excludeCommitments, lens, hideTransfers, hideCardPayments])
 
-  // Accounts + facets (once, refreshed after edits)
+  // Accounts (once, refreshed after edits)
   useEffect(() => {
     bankingAPI.getAccounts().then((res) => setAccounts(res.data)).catch(() => {})
     analyticsAPI
       .getSummary()
       .then((res) => setAccountRoles(new Map((res.data as CashflowSummary).accounts.map((a) => [a.id, a.role]))))
       .catch(() => setAccountRoles(null))
-    bankingAPI.getTransactionFacets().then((res) => setFacets(res.data)).catch(() => {})
   }, [reloadKey])
-
-  useEffect(() => {
-    const t = window.setTimeout(() => setDebouncedSearch(search), 300)
-    return () => window.clearTimeout(t)
-  }, [search])
 
   // The list shares the figures' period unless explicit dates are set, so a
   // tapped number always equals the sum of what's listed beneath it.
@@ -401,6 +404,11 @@ export default function SpendingPage() {
       if (section === 'history') setSection('overview')
     }
   }
+  // One function for the page's life, so the memoised chart isn't redrawn;
+  // the ref makes it run the latest handler.
+  const selectMonthRef = useRef(handleSelectMonth)
+  selectMonthRef.current = handleSelectMonth
+  const selectMonth = useCallback((month: string) => selectMonthRef.current(month), [])
 
   const accountName = (id: string) =>
     accounts.find((a) => a.id === id)?.display_name ?? 'Unknown account'
@@ -426,7 +434,7 @@ export default function SpendingPage() {
 
   const clearAllFilters = () => {
     setDrillKind(null)
-    setSearch('')
+    clearSearch()
     setSelectedAccount('')
     setSelectedCategories([])
     setSelectedMerchant('')
@@ -446,7 +454,7 @@ export default function SpendingPage() {
   const chips: { key: string; label: string; onClear: () => void }[] = [
     ...(drillKind ? [{ key: 'kind', label: KIND_LABEL[drillKind], onClear: () => setDrillKind(null) }] : []),
     ...(selectedAccount ? [{ key: 'account', label: accountName(selectedAccount), onClear: () => setSelectedAccount('') }] : []),
-    ...(debouncedSearch ? [{ key: 'search', label: `“${debouncedSearch}”`, onClear: () => setSearch('') }] : []),
+    ...(debouncedSearch ? [{ key: 'search', label: `“${debouncedSearch}”`, onClear: clearSearch }] : []),
     ...selectedCategories.map((c) => ({
       key: `cat-${c}`,
       label: c,
@@ -467,12 +475,14 @@ export default function SpendingPage() {
     setItems((xs) => xs.map((tx) => (tx.id === id ? { ...tx, ...patch } : tx)))
   }
 
-  const toggleSelected = (id: string) => {
-    const next = new Set(selectedIds)
-    if (next.has(id)) next.delete(id)
-    else next.add(id)
-    setSelectedIds(next)
-  }
+  const toggleSelected = useCallback((id: string) => {
+    setSelectedIds((ids) => {
+      const next = new Set(ids)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }, [])
 
   const bulkApply = async () => {
     if (selectedIds.size === 0) return
@@ -515,16 +525,10 @@ export default function SpendingPage() {
         include_excluded: true,
         sort: 'date',
         sort_dir: 'desc',
-        page_size: 100,
       }
-      const all: Transaction[] = []
-      let p = 1
-      for (;;) {
-        const res = await bankingAPI.getTransactions({ ...exportQuery, page: p })
-        all.push(...res.data.items)
-        if (all.length >= res.data.total || res.data.items.length === 0) break
-        p += 1
-      }
+      const all = await fetchWholeLedger((page, page_size) =>
+        bankingAPI.getTransactions({ ...exportQuery, page, page_size }).then((res) => res.data),
+      )
       const countsAs = (tx: Transaction) =>
         tx.transaction_type === 'credit'
           ? 'income'
@@ -573,7 +577,17 @@ export default function SpendingPage() {
   const maxCat = breakdownData?.by_category[0]?.total ?? 1
   const scopeLabel = breakdown ? breakdown.label : ''
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
-  const listCategories = Array.from(new Set([...facets.categories])).sort()
+  // The open transaction's own category is always an option, loaded or not.
+  const listCategories = Array.from(
+    new Set([...(facets?.categories ?? []), ...(sheetTx?.category ? [sheetTx.category] : [])]),
+  ).sort()
+  const facetsLoading = !facets && !facetsFailed
+  const facetsError = facetsFailed && (
+    <div role="alert" className="banner-err flex items-center justify-between gap-2 mb-4">
+      <span>Couldn't load your categories and merchants.</span>
+      <button onClick={retryFacets} className="btn-ghost !py-1.5 shrink-0">Try again</button>
+    </div>
+  )
 
   const delta = data && prevTotal != null ? data.total_spent - prevTotal : null
   const deltaEl =
@@ -654,10 +668,10 @@ export default function SpendingPage() {
       )}
 
       {showHistory && (
-        <MonthlySpendingChart
+        <MonthlyChart
           excludeCommitments={excludeCommitments}
           selectedMonth={selectedMonth}
-          onSelectMonth={handleSelectMonth}
+          onSelectMonth={selectMonth}
         />
       )}
 
@@ -942,13 +956,7 @@ export default function SpendingPage() {
         {/* Search + filter bar */}
         <div className="card p-4 mb-4">
           <div className="flex flex-col md:flex-row gap-3">
-            <input
-              type="text"
-              placeholder="Search description or merchant…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="input flex-1"
-            />
+            <SearchBox ref={searchBox} initial={debouncedSearch} onSearch={setDebouncedSearch} />
             <select
               aria-label="Account"
               value={selectedAccount}
@@ -1003,12 +1011,18 @@ export default function SpendingPage() {
                 </div>
               </div>
 
+              {facetsError}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-4">
                 <div>
                   <label className="label">Merchant</label>
-                  <select value={selectedMerchant} onChange={(e) => setSelectedMerchant(e.target.value)} className="input">
-                    <option value="">All merchants</option>
-                    {facets.merchants.map((m) => (
+                  {/* The key builds the full list off-page: adding 20,000 options to a live select takes seconds. */}
+                  <select
+                    key={facets ? 'loaded' : 'empty'}
+                    value={selectedMerchant} onChange={(e) => setSelectedMerchant(e.target.value)}
+                    disabled={facetsLoading} className="input"
+                  >
+                    <option value="">{facetsLoading ? 'Loading…' : 'All merchants'}</option>
+                    {(facets?.merchants ?? (selectedMerchant ? [selectedMerchant] : [])).map((m) => (
                       <option key={m} value={m}>{m}</option>
                     ))}
                   </select>
@@ -1024,7 +1038,8 @@ export default function SpendingPage() {
                 <div>
                   <label className="label">Categories</label>
                   <div className="border border-white/10 rounded-xl p-2 max-h-40 overflow-y-auto bg-white/[0.03]">
-                    {['Uncategorized', ...listCategories].map((category) => {
+                    {facetsLoading && <p className="py-1 px-2 text-sm text-slate-500">Loading…</p>}
+                    {(facetsLoading ? [] : ['Uncategorized', ...listCategories]).map((category) => {
                       const isSelected = selectedCategories.includes(category)
                       return (
                         <label key={category} className="flex items-center py-1 px-2 hover:bg-white/[0.04] rounded-lg cursor-pointer">
@@ -1127,24 +1142,28 @@ export default function SpendingPage() {
                 </div>
               </div>
             ) : (
+              <>
+              {facetsError}
               <div className="flex items-center gap-2">
                 <select
                   value={bulkCategory}
                   onChange={(e) => setBulkCategory(e.target.value)}
+                  disabled={facetsLoading}
                   className="input flex-1"
                 >
-                  <option value="">Uncategorized</option>
+                  <option value="">{facetsLoading ? 'Loading…' : 'Uncategorized'}</option>
                   {listCategories.map((c) => (
                     <option key={c} value={c}>{c}</option>
                   ))}
                 </select>
-                <button onClick={bulkApply} disabled={bulkBusy} className="btn-primary">
+                <button onClick={bulkApply} disabled={bulkBusy || facetsLoading} className="btn-primary">
                   {bulkBusy ? 'Updating…' : `Apply to ${selectedIds.size}`}
                 </button>
                 <button onClick={() => setBulkMode(false)} className="btn-ghost">
                   Cancel
                 </button>
               </div>
+              </>
             )}
           </div>
         )}
@@ -1162,45 +1181,14 @@ export default function SpendingPage() {
               {/* Mobile cards */}
               <div className="md:hidden divide-y divide-white/[0.06]">
                 {items.map((tx) => (
-                  <div
+                  <TransactionCard
                     key={tx.id}
-                    className={`p-4 flex items-start gap-3`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={selectedIds.has(tx.id)}
-                      onChange={() => toggleSelected(tx.id)}
-                      className="checkbox mt-1"
-                    />
-                    <button onClick={() => setSheetTx(tx)} className="flex-1 min-w-0 text-left">
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="text-sm font-medium text-slate-100 break-words">
-                          {tx.merchant_name || tx.description}
-                        </span>
-                        <span className={`text-sm font-semibold whitespace-nowrap tnum ${
-                          tx.transaction_type === 'credit' ? 'text-pos' : 'text-slate-200'
-                        }`}>
-                          {tx.transaction_type === 'credit' ? '+' : '−'}
-                          {money(tx.amount, tx.currency)}
-                        </span>
-                      </div>
-                      <div className="text-xs text-slate-500 mt-0.5">
-                        {dateDMY(tx.transaction_date)} · {accountName(tx.account_id)}
-                      </div>
-                      <PaidBackLine transaction={tx} />
-                      <div className="mt-1 flex flex-wrap gap-1.5">
-                        {tx.category && <span className="chip">{tx.category}</span>}
-                        <PaidBackChip transaction={tx} />
-                        {tx.is_commitment && <span className="chip-warn">Commitment</span>}
-                        {tx.is_financed && <span className="chip-info">On finance</span>}
-                        {tx.excluded_reason && (
-                          <span className="chip">
-                            {tx.excluded_reason === 'internal_transfer' ? 'transfer' : 'card payment'}
-                          </span>
-                        )}
-                      </div>
-                    </button>
-                  </div>
+                    tx={tx}
+                    account={accountName(tx.account_id)}
+                    selected={selectedIds.has(tx.id)}
+                    onToggle={toggleSelected}
+                    onOpen={setSheetTx}
+                  />
                 ))}
               </div>
 
@@ -1245,56 +1233,14 @@ export default function SpendingPage() {
                   </thead>
                   <tbody className="divide-y divide-white/[0.06]">
                     {items.map((tx) => (
-                      <tr
+                      <TransactionRow
                         key={tx.id}
-                        onClick={() => setSheetTx(tx)}
-                        className={`hover:bg-white/[0.03] transition-colors cursor-pointer`}
-                      >
-                        <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
-                          <input
-                            type="checkbox"
-                            checked={selectedIds.has(tx.id)}
-                            onChange={() => toggleSelected(tx.id)}
-                            className="checkbox"
-                          />
-                        </td>
-                        <td className="px-4 py-3 text-sm text-slate-400 whitespace-nowrap tnum">
-                          {dateDMY(tx.transaction_date)}
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="text-sm font-medium text-slate-100">
-                            {tx.merchant_name || tx.description}
-                          </div>
-                          {tx.merchant_name && (
-                            <div className="text-xs text-slate-500">{tx.description}</div>
-                          )}
-                          <div className="flex flex-wrap gap-1 mt-1">
-                            <PaidBackChip transaction={tx} />
-                            {tx.is_commitment && <span className="chip-warn">Commitment</span>}
-                            {tx.is_financed && <span className="chip-info">On finance</span>}
-                            {tx.excluded_reason && (
-                              <span className="chip">
-                                {tx.excluded_reason === 'internal_transfer' ? 'transfer' : 'card payment'}
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 text-sm text-slate-400">{accountName(tx.account_id)}</td>
-                        <td className="px-4 py-3">
-                          {tx.category ? (
-                            <span className="chip">{tx.category}</span>
-                          ) : (
-                            <span className="text-xs text-slate-600">Uncategorized</span>
-                          )}
-                        </td>
-                        <td className={`px-4 py-3 text-sm font-semibold text-right whitespace-nowrap tnum ${
-                          tx.transaction_type === 'credit' ? 'text-pos' : 'text-slate-200'
-                        }`}>
-                          {tx.transaction_type === 'credit' ? '+' : '−'}
-                          {money(tx.amount, tx.currency)}
-                          <PaidBackLine transaction={tx} />
-                        </td>
-                      </tr>
+                        tx={tx}
+                        account={accountName(tx.account_id)}
+                        selected={selectedIds.has(tx.id)}
+                        onToggle={toggleSelected}
+                        onOpen={setSheetTx}
+                      />
                     ))}
                   </tbody>
                 </table>
@@ -1391,7 +1337,7 @@ export default function SpendingPage() {
 
 // Donut of category proportions. Top slices are kept; the long tail is grouped
 // into "Other" so the chart reads at a glance — the bars below carry the detail.
-function CategoryDonut({ categories, total }: { categories: CategorySlice[]; total: number }) {
+const CategoryDonut = memo(function CategoryDonut({ categories, total }: { categories: CategorySlice[]; total: number }) {
   if (!categories.length || total <= 0) return null
 
   const TOP = 6
@@ -1457,4 +1403,163 @@ function CategoryDonut({ categories, total }: { categories: CategorySlice[]; tot
       </ul>
     </div>
   )
+})
+
+const MonthlyChart = memo(MonthlySpendingChart)
+
+interface SearchBoxHandle {
+  /** Empty the box and drop any text still waiting to be searched. */
+  clear: () => void
 }
+
+/** Holds the text while it is typed; the page hears it 300 ms after the last key. */
+const SearchBox = memo(
+  forwardRef<SearchBoxHandle, { initial: string; onSearch: (text: string) => void }>(function SearchBox(
+    { initial, onSearch },
+    ref,
+  ) {
+    const [text, setText] = useState(initial)
+    const waiting = useRef<{ timer: number; text: string } | null>(null)
+    const cancel = () => {
+      if (waiting.current) window.clearTimeout(waiting.current.timer)
+      waiting.current = null
+    }
+    const change = (next: string) => {
+      cancel()
+      setText(next)
+      const timer = window.setTimeout(() => {
+        waiting.current = null
+        onSearch(next)
+      }, 300)
+      waiting.current = { timer, text: next }
+    }
+    useImperativeHandle(ref, () => ({
+      clear: () => {
+        cancel()
+        setText('')
+      },
+    }), [])
+    // Leaving Activity mid-wait hides the box; the text still applies.
+    useEffect(() => () => {
+      const last = waiting.current
+      cancel()
+      if (last) onSearch(last.text)
+    }, [onSearch])
+    return (
+      <input
+        type="text"
+        placeholder="Search description or merchant…"
+        value={text}
+        onChange={(e) => change(e.target.value)}
+        className="input flex-1"
+      />
+    )
+  }),
+)
+
+// Each transaction is drawn twice, a card on phones and a table row on
+// desktop. Both are memoised: pass only stable callbacks and plain values.
+interface RowProps {
+  tx: Transaction
+  account: string
+  selected: boolean
+  onToggle: (id: string) => void
+  onOpen: (tx: Transaction) => void
+}
+
+const TransactionCard = memo(function TransactionCard({ tx, account, selected, onToggle, onOpen }: RowProps) {
+  return (
+    <div
+      className={`p-4 flex items-start gap-3`}
+    >
+      <input
+        type="checkbox"
+        checked={selected}
+        onChange={() => onToggle(tx.id)}
+        className="checkbox mt-1"
+      />
+      <button onClick={() => onOpen(tx)} className="flex-1 min-w-0 text-left">
+        <div className="flex items-start justify-between gap-2">
+          <span className="text-sm font-medium text-slate-100 break-words">
+            {tx.merchant_name || tx.description}
+          </span>
+          <span className={`text-sm font-semibold whitespace-nowrap tnum ${
+            tx.transaction_type === 'credit' ? 'text-pos' : 'text-slate-200'
+          }`}>
+            {tx.transaction_type === 'credit' ? '+' : '−'}
+            {money(tx.amount, tx.currency)}
+          </span>
+        </div>
+        <div className="text-xs text-slate-500 mt-0.5">
+          {dateDMY(tx.transaction_date)} · {account}
+        </div>
+        <PaidBackLine transaction={tx} />
+        <div className="mt-1 flex flex-wrap gap-1.5">
+          {tx.category && <span className="chip">{tx.category}</span>}
+          <PaidBackChip transaction={tx} />
+          {tx.is_commitment && <span className="chip-warn">Commitment</span>}
+          {tx.is_financed && <span className="chip-info">On finance</span>}
+          {tx.excluded_reason && (
+            <span className="chip">
+              {tx.excluded_reason === 'internal_transfer' ? 'transfer' : 'card payment'}
+            </span>
+          )}
+        </div>
+      </button>
+    </div>
+  )
+})
+
+const TransactionRow = memo(function TransactionRow({ tx, account, selected, onToggle, onOpen }: RowProps) {
+  return (
+    <tr
+      onClick={() => onOpen(tx)}
+      className={`hover:bg-white/[0.03] transition-colors cursor-pointer`}
+    >
+      <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
+        <input
+          type="checkbox"
+          checked={selected}
+          onChange={() => onToggle(tx.id)}
+          className="checkbox"
+        />
+      </td>
+      <td className="px-4 py-3 text-sm text-slate-400 whitespace-nowrap tnum">
+        {dateDMY(tx.transaction_date)}
+      </td>
+      <td className="px-4 py-3">
+        <div className="text-sm font-medium text-slate-100">
+          {tx.merchant_name || tx.description}
+        </div>
+        {tx.merchant_name && (
+          <div className="text-xs text-slate-500">{tx.description}</div>
+        )}
+        <div className="flex flex-wrap gap-1 mt-1">
+          <PaidBackChip transaction={tx} />
+          {tx.is_commitment && <span className="chip-warn">Commitment</span>}
+          {tx.is_financed && <span className="chip-info">On finance</span>}
+          {tx.excluded_reason && (
+            <span className="chip">
+              {tx.excluded_reason === 'internal_transfer' ? 'transfer' : 'card payment'}
+            </span>
+          )}
+        </div>
+      </td>
+      <td className="px-4 py-3 text-sm text-slate-400">{account}</td>
+      <td className="px-4 py-3">
+        {tx.category ? (
+          <span className="chip">{tx.category}</span>
+        ) : (
+          <span className="text-xs text-slate-600">Uncategorized</span>
+        )}
+      </td>
+      <td className={`px-4 py-3 text-sm font-semibold text-right whitespace-nowrap tnum ${
+        tx.transaction_type === 'credit' ? 'text-pos' : 'text-slate-200'
+      }`}>
+        {tx.transaction_type === 'credit' ? '+' : '−'}
+        {money(tx.amount, tx.currency)}
+        <PaidBackLine transaction={tx} />
+      </td>
+    </tr>
+  )
+})

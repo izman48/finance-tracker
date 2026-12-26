@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.off_loop import off_event_loop
 from app.core.security import CurrentUser, verify_oauth_state
 from app.core.oauth_tokens import SCOPE_SYNC, Caller, CurrentUserOrMcpRead, scoped_caller
 from app.core.psu_ip import user_present
@@ -147,6 +148,7 @@ def reconnect_bank(
 
 
 @router.get("/callback")
+@off_event_loop
 async def oauth_callback(
     http: Request,
     db: Annotated[Session, Depends(get_db)],
@@ -286,6 +288,7 @@ async def oauth_callback(
 
 
 @router.post("/sync/accounts", response_model=SyncAccountsResponse)
+@off_event_loop
 async def sync_accounts(
     http: Request,
     current_user: CurrentUser,
@@ -351,6 +354,7 @@ async def _sync_all_accounts(current_user, db: Session) -> SyncAccountsResponse:
 
 
 @router.post("/sync/transactions", response_model=SyncTransactionsResponse)
+@off_event_loop
 async def sync_transactions(
     request: SyncTransactionsRequest,
     http: Request,
@@ -449,6 +453,7 @@ def sync_in_flight_key(user_id: uuid.UUID) -> str:
 
 
 @router.post("/sync", response_model=BankSyncResponse)
+@off_event_loop
 async def sync_banks(
     http: Request,
     caller: Annotated[Caller, Depends(scoped_caller(SCOPE_SYNC))],
@@ -944,6 +949,7 @@ def get_connection_status(
 
 
 @router.post("/disconnect")
+@off_event_loop
 async def disconnect_all_banks(
     current_user: CurrentUser,
     db: Annotated[Session, Depends(get_db)],
@@ -980,6 +986,7 @@ async def disconnect_all_banks(
 
 
 @router.delete("/connections/{connection_id}")
+@off_event_loop
 async def disconnect_specific_bank(
     connection_id: uuid.UUID,
     current_user: CurrentUser,

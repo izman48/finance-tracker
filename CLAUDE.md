@@ -180,6 +180,9 @@ quick overflow check, navigate a page and compare `document.documentElement
   DEPLOY.md "Rollback".
 - **Decimal-as-string**: money fields arrive from the API as strings. Coerce with
   `Number(...)` before arithmetic in the UI.
+- **Reads are kept for a minute** in page memory (`ui/src/services/readCache.ts`),
+  so tab revisits don't refetch. Any non-GET clears them. A new read is not kept
+  until it is listed in `KEPT`; see `docs/features/app-shell.md` first.
 - **Mobile grid overflow**: a bare `grid md:grid-cols-2` gives mobile an *implicit
   auto* track that sizes to max-content and overflows (truncate can't shrink it).
   Always set an explicit base column — `grid grid-cols-1 md:grid-cols-2` — so the

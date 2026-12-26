@@ -6,6 +6,7 @@ import {
   ReactNode,
 } from 'react'
 import { authApi, bankingAPI } from '../services/api'
+import { clearReads } from '../services/readCache'
 import { isAnonymized } from '../lib/anonymize'
 
 interface User {
@@ -116,6 +117,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = () => {
     localStorage.removeItem('token')
+    clearReads()
     setUser(null)
   }
 

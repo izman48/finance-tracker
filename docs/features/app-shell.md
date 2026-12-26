@@ -31,6 +31,29 @@ password and account deletion live in the user menu.
 
 There is no catch-all 404 route.
 
+## Loading pages
+
+Each page is its own download (`ui/src/lib/pages.ts`, through `lazyPage`), so a
+first visit fetches the shell and one page. Import pages from `lib/pages`, not
+from `pages/`: a direct import puts the page back in everyone's first download.
+`ui/bundle.test.ts` builds the app and fails if a page, the charts, the
+animation library or the sample account gets into the shell.
+
+- **Prefetch** (`hooks/usePrefetchPages.ts`): Home downloads while someone is on
+  the login or register page. Once signed in, the other tabs and then their
+  sub-pages download one at a time, 1.5 s after the open page has its code, so
+  switching tabs doesn't wait for the network. Off when the browser asks to save data.
+- **A page's code won't download** (`lib/chunkRecovery.ts`), e.g. in a tab left
+  open across a deploy. If the server has a newer build, the app reloads itself,
+  at most once per tab in ten minutes. If text the user typed is on screen, it
+  asks first. With no connection it says so and tries again when the
+  connection is back. A failed prefetch does nothing.
+- `PageLoading` holds the page's place; its spinner appears after 0.3 s.
+- A reload keeps your scroll position (`lib/reloadScroll.ts`): the browser only
+  does that itself when the page is there before loading ends.
+- A new page also goes in the path map in `lib/pages.ts`, so a direct load asks
+  for its code without waiting for the session check.
+
 ## Home (`OverviewPage`)
 
 Asks for `/analytics/summary` alone, then for everything else as soon as it
@@ -62,7 +85,7 @@ must work in demo mode, because Home is the first page a demo shows.
 ## Shared pieces
 
 `components/Layout.tsx` (nav, user menu, sync strip, demo chip),
-`ProtectedRoute`, `AnnouncementBanner` (dismissible notice, per-version
+`ProtectedRoute`, `PageLoading`, `AnnouncementBanner` (dismissible notice, per-version
 `localStorage` key), `components/ui/*` (Toast, ConfirmDialog, Sheet,
 InfoTip, Sparkline, AnimatedNumber), `copy/statExplainers.ts`,
 design classes in `ui/src/index.css` (see `CLAUDE.md`).
@@ -83,5 +106,5 @@ design classes in `ui/src/index.css` (see `CLAUDE.md`).
 | 9 Bank sync | Sync strip in the header. |
 | 10 Home | This feature. |
 | 11 UI routes | All the above; a new page also goes in the nav or user menu and in `visual-check.mjs`. |
-| 12 Tests | `OverviewPage.test.tsx`, `homeLoad.test.ts`, `homeSlots.test.ts`, `BetaInfoPage.test.tsx`, `returnPath.test.ts`, `ui/devServer.test.ts`. |
+| 12 Tests | `OverviewPage.test.tsx`, `homeLoad.test.ts`, `homeSlots.test.ts`, `BetaInfoPage.test.tsx`, `returnPath.test.ts`, `ui/bundle.test.ts`, `chunkRecovery.test.ts`, `lazyPage.test.tsx`, `pages.test.ts`, `ui/devServer.test.ts`. |
 | 13 Docs | `CLAUDE.md` "Navigation", `REDESIGN_PLAN.md`. |

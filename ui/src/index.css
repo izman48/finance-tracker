@@ -149,6 +149,11 @@
   }
 }
 
+/* No footer until the page above it is there (PageLoading). */
+main:has(.page-loading) ~ footer {
+  visibility: hidden;
+}
+
 /* Recharts dark-theme polish */
 .recharts-cartesian-axis-tick text {
   fill: #64748b;

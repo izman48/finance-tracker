@@ -245,6 +245,27 @@ post_status() {
 }
 for _ in $(seq 1 30); do post_status /api/v1/auth/login 10 | grep -q 'HTTP/1.1 200' && break; sleep 0.5; done
 
+# --- App files ----------------------------------------------------------------
+# Each page's code is its own file, named by content hash. A tab left open
+# across a deploy asks for one that is gone: that 404 must not be cached, or
+# the file stays missing for that browser if a rollback brings it back.
+docker exec "$APP" sh -c 'mkdir -p /srv/assets && echo x > /srv/assets/page-abc.js && echo "<div id=root>" > /srv/index.html'
+app_headers() {
+  docker exec "$APP" sh -c "printf 'GET $1 HTTP/1.1\r\nHost: app.test\r\nConnection: close\r\n\r\n' | nc 127.0.0.1 8082" 2>&1 \
+    | LC_ALL=C sed '/^\r*$/q' | tr -d '\r' || true
+}
+page="$(app_headers /assets/page-abc.js)"
+expect_header "app files are cached for good"  'Cache-Control: public, max-age=31536000, immutable'
+page="$(app_headers /assets/page-gone.js)"
+expect_header "a missing app file is a 404"    'HTTP/1.1 404'
+expect_header "nosniff on a missing app file"  'X-Content-Type-Options: nosniff'
+echo "$page" | grep -qi 'Cache-Control:.*max-age' \
+  && fail "a missing app file's 404 is cached (got: $(echo "$page" | tr '\n' ' '))" || pass "a missing app file's 404 is not cached"
+for path in /login /callback /r/ABC123 /reset-password /oauth/authorize; do
+  page="$(app_headers "$path")"
+  expect_header "$path serves the app, revalidated" 'Cache-Control: no-cache'
+done
+
 # post_chunked_status <path> <chunks of 64 KiB> — the same, but with
 # Transfer-Encoding: chunked and no Content-Length (sec and eng-b on #118: the
 # cap must hold when the size isn't declared up front).

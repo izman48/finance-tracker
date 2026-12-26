@@ -18,11 +18,16 @@ export default defineConfig({
     rolldownOptions: {
       output: {
         codeSplitting: {
+          // Each page is its own chunk (src/lib/pages.ts). `vendor` must
+          // outrank the others: a group also takes what its modules import, so
+          // `charts` would hold React and be downloaded with every page
+          // (bundle.test.ts).
           groups: [
             { name: 'charts', test: /node_modules[\\/](recharts|d3-[^\\/]+|victory-vendor)[\\/]/ },
             { name: 'motion', test: /node_modules[\\/]gsap[\\/]/ },
             {
               name: 'vendor',
+              priority: 10,
               test: /node_modules[\\/](react|react-dom|react-router|react-router-dom|scheduler|axios|@tanstack)[\\/]/,
             },
           ],

@@ -9,8 +9,10 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 import httpx
+from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, HTTPException, Request, status, Query
 from fastapi.responses import RedirectResponse
+from sqlalchemy import Text, select, type_coerce
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -47,6 +49,9 @@ from app.models import Account, AccountRole, Transaction, User, BankConnection
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/banking", tags=["banking"])
+
+# Rows the facets read holds at a time.
+FACETS_BATCH = 2000
 
 
 def _sync_error(provider_name: str, exc: Exception) -> str:
@@ -825,20 +830,34 @@ def get_transaction_facets(
 ) -> TransactionFacetsResponse:
     """Distinct categories and merchants for the filter dropdowns.
 
-    Computed in Python — the columns are encrypted, so SQL DISTINCT can't see
-    the values.
+    Computed in Python: merchant and description are encrypted, so SQL can't
+    see the values. Reads the ciphertext in batches and decrypts one name per
+    row, with one cipher that lives only as long as this call.
     """
-    txns = (
-        db.query(Transaction)
+    limit_user("facets", current_user.id)
+    cipher = Fernet(require_dek())
+    rows = db.execute(
+        select(
+            type_coerce(Transaction.merchant_name, Text),
+            type_coerce(Transaction.description, Text),
+            Transaction.category,
+        )
         .join(Account)
-        .filter(Account.user_id == current_user.id)
-        .all()
+        .where(Account.user_id == current_user.id)
+        .execution_options(yield_per=FACETS_BATCH)
     )
-    categories = sorted({tx.category for tx in txns if tx.category})
-    merchants = sorted(
-        {m for m in ((tx.merchant_name or tx.description) for tx in txns) if m}
+    categories: set[str] = set()
+    merchants: set[bytes] = set()
+    for merchant, description, category in rows:
+        if category:
+            categories.add(category)
+        # An empty merchant is stored encrypted, so only decrypting shows it.
+        name = cipher.decrypt(merchant) if merchant is not None else b""
+        merchants.add(name or cipher.decrypt(description))
+    merchants.discard(b"")
+    return TransactionFacetsResponse(
+        categories=sorted(categories), merchants=sorted(m.decode() for m in merchants)
     )
-    return TransactionFacetsResponse(categories=categories, merchants=merchants)
 
 
 @router.patch("/transactions/{transaction_id}", response_model=TransactionResponse)

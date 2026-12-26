@@ -12,7 +12,7 @@ per-transaction edits (category, sub-category, "counts as").
 |---|---|---|
 | `GET /api/v1/banking/transactions` | `CurrentUserOrMcpRead` | Filters run in Python (encrypted columns). Adds computed `excluded_reason`, `is_commitment`, `is_financed`, and the paid-back fields (`paid_back_amount` on debits, `paid_back_marks` on both sides; see [paid-back.md](paid-back.md)). `kind` = spend, cash, credit, money_out. |
 | `POST /api/v1/banking/transactions/search` | `CurrentUserOrMcpRead` | 10/min per user, one at a time, capped window. |
-| `GET /api/v1/banking/transactions/facets` | `CurrentUser` | |
+| `GET /api/v1/banking/transactions/facets` | `CurrentUser` | 120/min per user. Every category and merchant (an empty merchant falls back to the description). Reads in batches and decrypts one name per row. |
 | `PATCH /api/v1/banking/transactions/{transaction_id}` | `CurrentUser` | `category` learns a rule (`learn_and_apply`); null or "" clears it and forgets the rule (T-12-12); category/subcategory up to 100 visible characters (422); `counts_as` sets a locked override. |
 
 **Tables**: `transactions` (encrypted `amount`, `description`,
@@ -23,7 +23,8 @@ migration backup table `category_backfill_t08_1` exists (not ORM-mapped).
 `services/categorization.py`, `services/analytics/spending.py`
 (`classify_noise`, `financed_transaction_ids`).
 
-**UI**: `SpendingPage` (list, CSV export, bulk category, facets),
+**UI**: `SpendingPage` (list, CSV export, bulk category, facets: loaded by
+`useFacets` when Filters, the bulk category bar or a transaction opens, with Try again if that fails),
 `TransactionDetailSheet` (edits, mark recurring, pay on finance, and its
 "Paid back" section, `PaidBackSection`: each mark Claude made with its
 marker and Undo, the credit's unmarked part or the spend's "£110.00 of
@@ -33,10 +34,11 @@ to `/insights`.
 **MCP**: `recent_transactions`, `search_transactions`.
 
 **Tests**: `api/tests/integration/test_transactions_endpoint.py`,
-`test_transaction_search.py`, `test_transaction_search_cost.py`,
+`test_transaction_facets.py`, `test_transaction_search.py`, `test_transaction_search_cost.py`,
 `test_provider_category_endpoints.py`;
 `api/tests/unit/test_transaction_search_window.py`, `test_counts_as.py`,
-`test_transfer_category.py`; `api/mcp/tests/test_search_transactions.py`.
+`test_transfer_category.py`; `api/mcp/tests/test_search_transactions.py`;
+`ui/src/lib/facetsLoad.test.ts`.
 
 ## Touchpoints
 

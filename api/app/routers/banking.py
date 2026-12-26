@@ -9,20 +9,25 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 import httpx
+from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, HTTPException, Request, status, Query
 from fastapi.responses import RedirectResponse
+from sqlalchemy import Text, func, select, type_coerce
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.off_loop import off_event_loop
 from app.core.security import CurrentUser, verify_oauth_state
-from app.core.oauth_tokens import SCOPE_SYNC, Caller, CurrentUserOrMcpRead, scoped_caller
+from app.core.oauth_tokens import SCOPE_READ, SCOPE_SYNC, Caller, CurrentUserOrMcpRead, scoped_caller
 from app.core.psu_ip import user_present
 from app.core.user_crypto import current_dek, require_dek
 from app.schemas import (
     BankConnectionURL,
     BankSyncConnectionResult,
     BankSyncResponse,
+    BulkCategoryResponse,
+    BulkCategoryUpdate,
     SyncAccountsResponse,
     SyncStatusResponse,
     SyncTransactionsRequest,
@@ -42,11 +47,14 @@ from app.services.repayment_views import paid_back_view
 from app.services.sync_lock import RETRY_AFTER_SECONDS, SyncBusy, cooldown_left, start_cooldown, sync_lease
 from app.services.sync_status import freshness, sync_status
 from app.services.truelayer import ReauthRequired, TrueLayerError, truelayer_service
-from app.models import Account, AccountRole, Transaction, User, BankConnection
+from app.models import Account, AccountRole, Transaction, TransactionType, User, BankConnection
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/banking", tags=["banking"])
+
+# Rows the facets read holds at a time.
+FACETS_BATCH = 2000
 
 
 def _sync_error(provider_name: str, exc: Exception) -> str:
@@ -147,6 +155,7 @@ def reconnect_bank(
 
 
 @router.get("/callback")
+@off_event_loop
 async def oauth_callback(
     http: Request,
     db: Annotated[Session, Depends(get_db)],
@@ -286,6 +295,7 @@ async def oauth_callback(
 
 
 @router.post("/sync/accounts", response_model=SyncAccountsResponse)
+@off_event_loop
 async def sync_accounts(
     http: Request,
     current_user: CurrentUser,
@@ -351,6 +361,7 @@ async def _sync_all_accounts(current_user, db: Session) -> SyncAccountsResponse:
 
 
 @router.post("/sync/transactions", response_model=SyncTransactionsResponse)
+@off_event_loop
 async def sync_transactions(
     request: SyncTransactionsRequest,
     http: Request,
@@ -449,6 +460,7 @@ def sync_in_flight_key(user_id: uuid.UUID) -> str:
 
 
 @router.post("/sync", response_model=BankSyncResponse)
+@off_event_loop
 async def sync_banks(
     http: Request,
     caller: Annotated[Caller, Depends(scoped_caller(SCOPE_SYNC))],
@@ -611,12 +623,51 @@ def _user_transactions_query(db: Session, user, account_id, date_from, date_to):
     return query
 
 
+# Rows a page may hold: the CSV export reads a whole ledger in a few large
+# pages, inside the route's 60 a minute. Claude's connections keep 100.
+EXPORT_PAGE_SIZE = 5000
+MCP_PAGE_SIZE = 100
+# classify_noise pairs transfers less than three days apart, so a page's rows
+# get the same reasons from the rows this close to it as from the whole range.
+_PAIRING_WINDOW = timedelta(days=3)
+
+
+def _page_in_sql(query, category, tx_type, descending: bool, page: int, page_size: int):
+    """(total, the page's rows, those plus every row near enough to pair with
+    them), decrypting only the last. `query` sets which rows a pair may use;
+    category and type (both stored in the clear) narrow the list alone."""
+    listed = query
+    if category:
+        listed = listed.filter(
+            func.coalesce(func.nullif(Transaction.category, ""), "Uncategorized").in_(category)
+        )
+    if tx_type in ("debit", "credit"):
+        listed = listed.filter(Transaction.transaction_type == TransactionType(tx_type))
+    total = listed.with_entities(func.count(Transaction.id)).scalar()
+    offset = (page - 1) * page_size
+    if offset >= total:
+        return total, [], []
+    when = Transaction.transaction_date
+    keys = (
+        listed.with_entities(Transaction.id, when)
+        .order_by(when.desc() if descending else when.asc(), Transaction.id)
+        .offset(offset).limit(page_size)
+        .all()
+    )
+    if not keys:
+        return total, [], []
+    days = (keys[0][1], keys[-1][1])
+    nearby = query.filter(when > min(days) - _PAIRING_WINDOW, when < max(days) + _PAIRING_WINDOW).all()
+    by_id = {tx.id: tx for tx in nearby}
+    return total, [by_id[key] for key, _ in keys if key in by_id], nearby
+
+
 @router.get("/transactions", response_model=TransactionListResponse)
 def get_transactions(
-    current_user: CurrentUserOrMcpRead,
+    caller: Annotated[Caller, Depends(scoped_caller(SCOPE_READ))],
     db: Annotated[Session, Depends(get_db)],
     page: int = Query(1, ge=1, description="Page number"),
-    page_size: int = Query(50, ge=1, le=100, description="Items per page"),
+    page_size: int = Query(50, ge=1, le=EXPORT_PAGE_SIZE, description="Items per page"),
     account_id: str | None = Query(None, description="Filter by account ID"),
     search: str | None = Query(None, description="Match against description/merchant"),
     category: list[str] | None = Query(None, description="Categories ('Uncategorized' allowed)"),
@@ -655,12 +706,25 @@ def get_transactions(
     detection the spending aggregates use, so a figure on the Spending page
     always reconciles with the transactions listed beneath it.
     """
+    current_user = caller.user
+    if caller.grant_id is not None and page_size > MCP_PAGE_SIZE:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"page_size can be at most {MCP_PAGE_SIZE}."
+        )
     limit_user("transactions", current_user.id)  # decrypts a page of the ledger
-    txns = (
-        _user_transactions_query(db, current_user, account_id, date_from, date_to)
-        .order_by(Transaction.transaction_date.desc())
-        .all()
+    query = _user_transactions_query(db, current_user, account_id, date_from, date_to)
+    reverse = sort_dir != "asc"
+    # Everything else filters or sorts on an encrypted or derived value, so
+    # it has to read the whole range. (Postgres refuses a NUL in a parameter.)
+    needs_whole_range = (
+        sort == "amount" or search or merchant is not None or min_amount is not None or max_amount is not None
+        or not include_excluded or hide_transfers or hide_card_payments or exclude_commitments or kind
+        or any("\x00" in c for c in category or [])
     )
+    if needs_whole_range:
+        txns = query.order_by(Transaction.transaction_date.desc(), Transaction.id).all()
+    else:
+        total, page_txns, txns = _page_in_sql(query, category, tx_type, reverse, page, page_size)
 
     accounts, settings = analytics_service._load(db, current_user)
     roles = analytics_service.resolve_roles(accounts, settings)
@@ -717,17 +781,16 @@ def get_transactions(
             return False
         return True
 
-    filtered = [tx for tx in txns if keep(tx)]
+    if needs_whole_range:
+        filtered = [tx for tx in txns if keep(tx)]
+        if sort == "amount":
+            filtered.sort(key=lambda t: abs(float(t.amount or 0)), reverse=reverse)
+        else:
+            filtered.sort(key=lambda t: t.transaction_date, reverse=reverse)
 
-    reverse = sort_dir != "asc"
-    if sort == "amount":
-        filtered.sort(key=lambda t: abs(float(t.amount or 0)), reverse=reverse)
-    else:
-        filtered.sort(key=lambda t: t.transaction_date, reverse=reverse)
-
-    total = len(filtered)
-    offset = (page - 1) * page_size
-    page_txns = filtered[offset : offset + page_size]
+        total = len(filtered)
+        offset = (page - 1) * page_size
+        page_txns = filtered[offset : offset + page_size]
 
     return TransactionListResponse(
         items=_transaction_items(db, current_user, page_txns, commitments, financed, noise),
@@ -825,20 +888,57 @@ def get_transaction_facets(
 ) -> TransactionFacetsResponse:
     """Distinct categories and merchants for the filter dropdowns.
 
-    Computed in Python — the columns are encrypted, so SQL DISTINCT can't see
-    the values.
+    Computed in Python: merchant and description are encrypted, so SQL can't
+    see the values. Reads the ciphertext in batches and decrypts one name per
+    row, with one cipher that lives only as long as this call.
     """
-    txns = (
-        db.query(Transaction)
+    limit_user("facets", current_user.id)
+    cipher = Fernet(require_dek())
+    rows = db.execute(
+        select(
+            type_coerce(Transaction.merchant_name, Text),
+            type_coerce(Transaction.description, Text),
+            Transaction.category,
+        )
         .join(Account)
-        .filter(Account.user_id == current_user.id)
-        .all()
+        .where(Account.user_id == current_user.id)
+        .execution_options(yield_per=FACETS_BATCH)
     )
-    categories = sorted({tx.category for tx in txns if tx.category})
-    merchants = sorted(
-        {m for m in ((tx.merchant_name or tx.description) for tx in txns) if m}
+    categories: set[str] = set()
+    merchants: set[bytes] = set()
+    for merchant, description, category in rows:
+        if category:
+            categories.add(category)
+        # An empty merchant is stored encrypted, so only decrypting shows it.
+        name = cipher.decrypt(merchant) if merchant is not None else b""
+        merchants.add(name or cipher.decrypt(description))
+    merchants.discard(b"")
+    return TransactionFacetsResponse(
+        categories=sorted(categories), merchants=sorted(m.decode() for m in merchants)
     )
-    return TransactionFacetsResponse(categories=categories, merchants=merchants)
+
+
+@router.post("/transactions/category", response_model=BulkCategoryResponse)
+def set_transactions_category(
+    body: BulkCategoryUpdate,
+    current_user: CurrentUser,
+    db: Annotated[Session, Depends(get_db)],
+) -> BulkCategoryResponse:
+    """
+    Set (or clear) one category on many transactions, all or nothing.
+
+    The same result as a PATCH per transaction, reading the ledger once. One
+    id that isn't the caller's, foreign or unknown, is a 404 for the whole
+    request with nothing changed.
+    """
+    limit_user("bulk-category", current_user.id)
+    if not categorization.set_category_by_id(db, current_user.id, body.transaction_ids, body.category):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Transaction not found"
+        )
+    db.commit()
+    return BulkCategoryResponse(updated=len(set(body.transaction_ids)))
 
 
 @router.patch("/transactions/{transaction_id}", response_model=TransactionResponse)
@@ -944,6 +1044,7 @@ def get_connection_status(
 
 
 @router.post("/disconnect")
+@off_event_loop
 async def disconnect_all_banks(
     current_user: CurrentUser,
     db: Annotated[Session, Depends(get_db)],
@@ -958,10 +1059,15 @@ async def disconnect_all_banks(
     ).all()
 
     # Revoke each token at TrueLayer before removing the connection (best-effort),
-    # then delete (cascade handles accounts and transactions).
+    # then delete those connections in one statement. The database's cascades
+    # remove the accounts and transactions; db.delete() would first load and
+    # decrypt every one.
     for connection in connections:
         await truelayer_service.revoke_connection(connection.access_token, connection.refresh_token)
-        db.delete(connection)
+    db.query(BankConnection).filter(
+        BankConnection.id.in_([connection.id for connection in connections]),
+        BankConnection.user_id == current_user.id,
+    ).delete(synchronize_session=False)
 
     deleted_count = len(connections)
     db.commit()
@@ -975,6 +1081,7 @@ async def disconnect_all_banks(
 
 
 @router.delete("/connections/{connection_id}")
+@off_event_loop
 async def disconnect_specific_bank(
     connection_id: uuid.UUID,
     current_user: CurrentUser,
@@ -1000,7 +1107,11 @@ async def disconnect_specific_bank(
     # Revoke the token at TrueLayer before deleting (best-effort)
     provider_name = connection.provider_name
     await truelayer_service.revoke_connection(connection.access_token, connection.refresh_token)
-    db.delete(connection)
+    # The database's cascades remove its accounts and transactions, unread.
+    db.query(BankConnection).filter(
+        BankConnection.id == connection_id,
+        BankConnection.user_id == current_user.id,
+    ).delete(synchronize_session=False)
     db.commit()
 
     logger.info(f"Disconnected {provider_name} for user {current_user.id}")

@@ -14,9 +14,10 @@ from datetime import datetime, timezone
 
 import re2
 
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy import case, or_
+from sqlalchemy.orm import Session, joinedload, load_only
 
-from app.models import Account, CategoryRule, Transaction, merchant_match_key
+from app.models import Account, CategoryRule, Transaction, User, merchant_match_key
 
 logger = logging.getLogger(__name__)
 
@@ -161,20 +162,73 @@ def winning_rule(rules: list[CategoryRule], tx: Transaction) -> CategoryRule | N
     return next((rule for rule in rules if _rule_matches(rule, tx)), None)
 
 
-def categorize(rules: list[CategoryRule], tx: Transaction) -> str | None:
-    """Best-matching category for a transaction, or None. `rules` must be
-    pre-sorted by active_rules()."""
-    rule = winning_rule(rules, tx)
-    return rule.category if rule else None
+class RuleIndex:
+    """`_rule_matches` for many transactions against one rule list: the same
+    answers, but exact rules are a lookup and each distinct text is tried
+    against a rule list once. `rules` must be pre-sorted by active_rules().
 
+    It holds decrypted text, so build one inside the request that uses it and
+    let it go with the request: never store one, nor cache across requests."""
 
-def counts_as_for(rules: list[CategoryRule], tx: Transaction) -> str | None:
-    """Best-matching counts_as reclassification (transfer/card_payment/
-    spending), or None. `rules` must be pre-sorted by active_rules()."""
-    for rule in rules:
-        if rule.counts_as and _rule_matches(rule, tx):
-            return rule.counts_as
-    return None
+    def __init__(self, rules: list[CategoryRule]):
+        self._rules = rules
+        self._exact: dict[str, dict[str, list[int]]] = {"merchant": {}, "description": {}}
+        # (position in `rules`, lowercased contains pattern, regex search or None)
+        self._scan: dict[str, list[tuple]] = {"merchant": [], "description": []}
+        self._memo: dict[tuple, list[int]] = {}
+        for i, rule in enumerate(rules):
+            pattern = rule.pattern.strip()
+            fields = [rule.match_field] if rule.match_field in self._exact else list(self._exact)
+            if rule.match_type == "exact":
+                for field in fields:
+                    self._exact[field].setdefault(pattern.lower(), []).append(i)
+            elif rule.match_type == "contains":
+                for field in fields:
+                    self._scan[field].append((i, pattern.lower(), None))
+            elif rule.match_type == "regex":
+                compiled = _compiled(pattern[:MAX_PATTERN_LENGTH])
+                if compiled is not None:
+                    for field in fields:
+                        self._scan[field].append((i, "", compiled.search))
+
+    def _texts(self, tx: Transaction) -> list[tuple[str, str]]:
+        merchant, description = _fields_for(tx, "any")
+        return [(f, t) for f, t in (("merchant", merchant), ("description", description)) if t]
+
+    def _scan_hits(self, field: str, text: str, before: int, first_only: bool) -> list[int]:
+        """Positions below `before` of the contains and regex rules matching a text."""
+        key = (field, text, before, first_only)
+        hits = self._memo.get(key)
+        if hits is None:
+            hits, lowered = [], text.lower()
+            for i, pattern, search in self._scan[field]:
+                if i >= before:
+                    break
+                if search(text) if search else pattern in lowered:
+                    hits.append(i)
+                    if first_only:
+                        break
+            self._memo[key] = hits
+        return hits
+
+    def first(self, tx: Transaction) -> CategoryRule | None:
+        """The best rule matching a transaction (`winning_rule`). No contains
+        or regex rule below a match already found is tried."""
+        texts = self._texts(tx)
+        best = len(self._rules)
+        for field, text in texts:
+            best = min(best, self._exact[field].get(text.lower(), (best,))[0])
+        for field, text in texts:
+            best = min(self._scan_hits(field, text, best, True), default=best)
+        return self._rules[best] if best < len(self._rules) else None
+
+    def all(self, tx: Transaction) -> list[CategoryRule]:
+        """Every rule matching a transaction, best first."""
+        hits: set[int] = set()
+        for field, text in self._texts(tx):
+            hits.update(self._exact[field].get(text.lower(), ()))
+            hits.update(self._scan_hits(field, text, len(self._rules), False))
+        return [self._rules[i] for i in sorted(hits)]
 
 
 def apply_rules(db: Session, user_id, transactions: list[Transaction]) -> int:
@@ -191,17 +245,21 @@ def apply_rules(db: Session, user_id, transactions: list[Transaction]) -> int:
     # No early-return on empty rules: deleting the last rule must still clear
     # the unlocked counts_as stamps it left behind on the next run.
     rules = active_rules(db, user_id)
+    by_category = RuleIndex(rules)
+    by_counts_as = RuleIndex([r for r in rules if r.counts_as])
 
     changed = 0
     for tx in transactions:
         tx_changed = False
         if not tx.category_locked:
-            category = categorize(rules, tx)
+            rule = by_category.first(tx)
+            category = rule.category if rule else None
             if category and category != tx.category:
                 tx.category = category
                 tx_changed = True
         if not tx.counts_as_locked:
-            counts = counts_as_for(rules, tx)
+            rule = by_counts_as.first(tx)
+            counts = rule.counts_as if rule else None
             if counts != tx.counts_as_override:
                 tx.counts_as_override = counts
                 tx_changed = True
@@ -291,76 +349,133 @@ def user_transactions(db: Session, user_id) -> list[Transaction]:
 
 
 def learn_and_apply(db: Session, user_id, transaction: Transaction) -> int:
-    """Remember the category the user just set and spread it to the same merchant.
+    """`set_category` for one transaction whose `category` the user just set."""
+    return set_category(db, user_id, [transaction], transaction.category)
 
-    Called after a user categorizes `transaction` by hand: the transaction
-    itself is locked, an exact rule for its merchant is upserted (cleared
-    category = rule deleted), and the rule is applied to the merchant's other
-    unlocked transactions. Does not commit — the caller owns the session.
+
+def set_category_by_id(db: Session, user_id, transaction_ids: list, category: str | None) -> bool:
+    """`set_category` for the user's transactions with these ids. False, with
+    nothing changed, unless every id is one of the user's transactions."""
+    lock_user_categories(db, user_id)
+    found = {
+        tx.id: tx
+        for tx in db.query(Transaction).join(Account)
+        .filter(Account.user_id == user_id, Transaction.id.in_(set(transaction_ids)))
+    }
+    if any(tid not in found for tid in transaction_ids):
+        return False
+    set_category(db, user_id, [found[tid] for tid in transaction_ids], category)
+    return True
+
+
+def set_category(db: Session, user_id, picked: list[Transaction], category: str | None) -> int:
+    """Remember the category the user just set and spread it to the same merchants.
+
+    Called after a user categorizes `picked` by hand: those transactions are
+    locked, an exact rule for each one's merchant is upserted (cleared
+    category = rule deleted), and the rules are applied to the merchants'
+    other unlocked transactions. The result is that of setting them one at a
+    time, but the ledger is read once. Does not commit — the caller owns the
+    session. Returns how many other transactions changed.
     """
-    transaction.category_locked = bool(transaction.category)
-
-    key = merchant_match_key(transaction.merchant_name, transaction.description)
-    if not key:
-        return 0
+    lock_user_categories(db, user_id)
+    category = category or None
 
     # Patterns are encrypted at rest, so the "existing learned rule for this
     # merchant" lookup compares in Python over the user's learned rules.
-    rule = next(
-        (
-            r
-            for r in db.query(CategoryRule).filter(
-                CategoryRule.user_id == user_id,
-                CategoryRule.match_type == "exact",
-                CategoryRule.source == "learned",
-            )
-            if r.pattern == key
-        ),
-        None,
-    )
+    learned: dict[str, list[CategoryRule]] = {}
+    for rule in db.query(CategoryRule).filter(
+        CategoryRule.user_id == user_id,
+        CategoryRule.match_type == "exact",
+        CategoryRule.source == "learned",
+    ):
+        learned.setdefault(rule.pattern, []).append(rule)
 
-    if not transaction.category:
-        if rule:
-            db.delete(rule)
+    keys = set()
+    for tx in picked:
+        tx.category = category
+        tx.category_locked = category is not None
+        key = merchant_match_key(tx.merchant_name, tx.description)
+        if not key:
+            continue
+        keys.add(key)
+        rules = learned.setdefault(key, [])
+        if category is None:
+            if rules:
+                db.delete(rules.pop(0))
+        elif rules:
+            rules[0].category = category
+            rules[0].enabled = True
+        else:
+            rule = CategoryRule(
+                user_id=user_id,
+                pattern=key,
+                match_type="exact",
+                match_field="any",
+                category=category,
+                source="learned",
+            )
+            db.add(rule)
+            rules.append(rule)
+
+    if category is None or not keys:
         return 0
 
-    if rule:
-        rule.category = transaction.category
-        rule.enabled = True
-    else:
-        rule = CategoryRule(
-            user_id=user_id,
-            pattern=key,
-            match_type="exact",
-            match_field="any",
-            category=transaction.category,
-            source="learned",
-        )
-        db.add(rule)
-
-    # Spread to the merchant's other unlocked transactions.
+    # Spread to the merchants' other unlocked transactions.
+    picked_ids = {tx.id for tx in picked}
     updated = 0
-    for tx in _same_merchant(db, user_id, key):
-        if tx.id != transaction.id and not tx.category_locked and tx.category != transaction.category:
-            tx.category = transaction.category
+    for tx in _unlocked_same_merchant(db, user_id, keys, category):
+        if tx.id not in picked_ids:
+            tx.category = category
             updated += 1
     if updated:
-        logger.info(f"Auto-categorized {updated} transactions as {transaction.category!r}")
+        logger.info(f"Auto-categorized {updated} transactions as {category!r}")
     return updated
 
 
-def _same_merchant(db: Session, user_id, key: str) -> list[Transaction]:
-    """All of the user's transactions whose merchant key equals `key`.
+def lock_user_categories(db: Session, user_id) -> None:
+    """Serialise by-hand category edits per user (the user row, FOR UPDATE),
+    so two tabs can't both learn a rule for one merchant or deadlock on each
+    other's rows. A no-op on SQLite."""
+    db.query(User.id).filter(User.id == user_id).with_for_update().one()
+
+
+def _unlocked_same_merchant(db: Session, user_id, keys: set[str], category: str) -> list[Transaction]:
+    """The user's unlocked transactions whose merchant key is in `keys` and
+    whose category isn't already `category`.
 
     merchant_name/description are encrypted at rest, so the match runs in
-    Python over the user's (decrypted) transactions rather than in SQL.
+    Python. Only one text per row is decrypted: the merchant, or the
+    description where there is no merchant.
     """
-    txns = (
-        db.query(Transaction)
-        .join(Account)
-        .filter(Account.user_id == user_id)
-        .all()
+    candidates = db.query(Transaction).join(Account).filter(
+        Account.user_id == user_id,
+        Transaction.category_locked.is_(False),
+        or_(Transaction.category.is_(None), Transaction.category != category),
     )
-    return [
-        tx for tx in txns if merchant_match_key(tx.merchant_name, tx.description) == key
-    ]
+    text = case(
+        (Transaction.merchant_name.is_(None), Transaction.description),
+        else_=Transaction.merchant_name,
+    )
+    matched, empty = [], []
+    for tx_id, name in candidates.with_entities(Transaction.id, text):
+        if not name:
+            empty.append(tx_id)  # an encrypted "" merchant: SQL can't tell
+        elif merchant_match_key(name, None) in keys:
+            matched.append(tx_id)
+    for ids in _chunks(empty):
+        rows = db.query(Transaction.id, Transaction.description).filter(Transaction.id.in_(ids))
+        matched += [tx_id for tx_id, description in rows if merchant_match_key(None, description) in keys]
+
+    found: list[Transaction] = []
+    for ids in _chunks(matched):
+        found += (
+            db.query(Transaction)
+            .options(load_only(Transaction.category, Transaction.category_locked))
+            .filter(Transaction.id.in_(ids))
+        )
+    return found
+
+
+def _chunks(ids: list, size: int = 1000) -> list[list]:
+    return [ids[i:i + size] for i in range(0, len(ids), size)]

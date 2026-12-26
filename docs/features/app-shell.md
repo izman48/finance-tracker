@@ -56,7 +56,17 @@ animation library or the sample account gets into the shell.
 
 ## Home (`OverviewPage`)
 
-Loads every summary in parallel (`Promise.allSettled`) and shows:
+Asks for `/analytics/summary` alone, then for everything else as soon as it
+answers (or after 300 ms), because the requests compete for the same API workers
+(`lib/homeLoad.ts`). Safe to spend shows from the summary; each other part
+fills when its own answer arrives. Until then it is a placeholder of the same
+size, never £0 or an empty-state sentence. A failed request says so where its
+figures would be, a request still waiting after 10 s says "Taking longer than
+usual…" and a late answer still fills it. If the summary itself fails, Home
+shows "Try again", never "Connect your first bank". One `role="status"` line
+announces progress. `lib/homeSlots.ts` keeps two yes/no flags in this browser
+(`localStorage` `home.slots`: was the banner there, was the budgets line there)
+so their room is kept while they load. Home shows:
 
 - **Cashflow card** → `/dashboard`: cash, safe to spend, payday, 30-day
   sparkline, next 3 upcoming items.
@@ -96,5 +106,5 @@ design classes in `ui/src/index.css` (see `CLAUDE.md`).
 | 9 Bank sync | Sync strip in the header. |
 | 10 Home | This feature. |
 | 11 UI routes | All the above; a new page also goes in the nav or user menu and in `visual-check.mjs`. |
-| 12 Tests | `BetaInfoPage.test.tsx`, `returnPath.test.ts`, `ui/bundle.test.ts`, `chunkRecovery.test.ts`, `lazyPage.test.tsx`, `pages.test.ts`, `ui/devServer.test.ts`. |
+| 12 Tests | `OverviewPage.test.tsx`, `homeLoad.test.ts`, `homeSlots.test.ts`, `BetaInfoPage.test.tsx`, `returnPath.test.ts`, `ui/bundle.test.ts`, `chunkRecovery.test.ts`, `lazyPage.test.tsx`, `pages.test.ts`, `ui/devServer.test.ts`. |
 | 13 Docs | `CLAUDE.md` "Navigation", `REDESIGN_PLAN.md`. |

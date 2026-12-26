@@ -1,6 +1,7 @@
 import type { RepaymentWarning } from '../lib/repaymentWarnings'
 import axios from 'axios'
-import { isAnonymized } from '../lib/anonymize'
+import { isAnonymized, subscribeAnonymized } from '../lib/anonymize'
+import { clearReads, keepReads } from './readCache'
 import { sampleResponse } from '../lib/sampleAccount'
 import type { AuditItem, AuditPage } from '../lib/changes'
 import type { BudgetEntry, BudgetsResponse, SuggestResponse } from '../lib/budgets'
@@ -20,7 +21,11 @@ const api = axios.create({
   headers: {
     'Content-Type': 'application/json',
   },
+  // Going back to a tab within a minute reuses its answers (see readCache).
+  // Demo mode sets its own adapter below, so sample data never goes through it.
+  adapter: keepReads(axios.getAdapter(axios.defaults.adapter)),
 })
+subscribeAnonymized(clearReads)
 
 const STARTS_BANK_CONNECTION = /\/banking\/(connect$|connect\?|connections\/[^/]+\/reconnect)/
 
@@ -67,6 +72,7 @@ api.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response?.status === 401) {
+      clearReads()
       localStorage.removeItem('token')
       window.location.href = '/login'
     }

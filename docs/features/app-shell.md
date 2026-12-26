@@ -49,6 +49,28 @@ Loads every summary in parallel (`Promise.allSettled`) and shows:
 A new feature that Home summarises must keep the figure owned by its tab and
 must work in demo mode, because Home is the first page a demo shows.
 
+## Going back to a tab
+
+`services/readCache.ts` sits under the axios client in `services/api.ts` and
+keeps answers in page memory (never browser storage), so a tab opened again
+within a minute (`KEEP_MS`, counted from when the answer was asked for) shows
+its figures without asking the API. Pages don't know about it. The rules:
+
+- Only the reads listed in `KEPT`. A new read asks every time until it is
+  added. Never add auth, OAuth, Changes (`/audit`), bank or sync status, or a
+  GET that starts something.
+- Cleared at the start and end of every write, successful or not (a bank sync
+  is one), on logout, login, a 401, a different token (another tab switched
+  account), entering or leaving demo mode, UK midnight, and when bank status
+  shows a sync ran elsewhere. A read that began before any of these is not
+  kept. While a write is running, and for a minute after one that ended without
+  a clear answer, nothing is kept.
+- Only a page's first ask is answered from memory. Asking again on the same
+  page ("Try again", a refresh) goes to the API.
+- So a change made by Claude or on another device can be missing for up to a
+  minute from a page opened after it. As before, a page already open doesn't
+  update by itself.
+
 ## Shared pieces
 
 `components/Layout.tsx` (nav, user menu, sync strip, demo chip),
@@ -73,5 +95,5 @@ design classes in `ui/src/index.css` (see `CLAUDE.md`).
 | 9 Bank sync | Sync strip in the header. |
 | 10 Home | This feature. |
 | 11 UI routes | All the above; a new page also goes in the nav or user menu and in `visual-check.mjs`. |
-| 12 Tests | `BetaInfoPage.test.tsx`, `returnPath.test.ts`, `ui/devServer.test.ts`. |
+| 12 Tests | `BetaInfoPage.test.tsx`, `returnPath.test.ts`, `services/readCache.test.ts`, `ui/devServer.test.ts`. |
 | 13 Docs | `CLAUDE.md` "Navigation", `REDESIGN_PLAN.md`. |

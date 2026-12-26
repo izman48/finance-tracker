@@ -44,7 +44,7 @@ PRODUCTION_KDF = {
     "pwd_context": security.pwd_context,
 }
 user_crypto._ARGON2_TIME_COST = 1
-user_crypto._ARGON2_MEMORY_COST = 8 * 1024  # KiB
+user_crypto._ARGON2_MEMORY_COST = 8 * user_crypto._ARGON2_PARALLELISM  # KiB, the least Argon2 allows
 security.pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto", bcrypt__rounds=4)
 
 
@@ -91,16 +91,34 @@ def _test_dek():
     user_rate_limiter.reset()
 
 
+@pytest.fixture(scope="session")
+def _empty_database():
+    """The schema with no rows, built once per worker process."""
+    source = create_engine("sqlite:///:memory:", poolclass=StaticPool)
+    Base.metadata.create_all(bind=source)
+    template = source.raw_connection()
+    yield template.driver_connection
+    template.close()
+    source.dispose()
+
+
 @pytest.fixture(scope="function")
-def db_session():
-    """Create a fresh database session for each test."""
-    Base.metadata.create_all(bind=engine)
+def db_session(_empty_database):
+    """Create a fresh database session for each test.
+
+    Copies the empty template over the whole database (SQLite's backup API),
+    so rows, ids and any schema change a test made all go. Creating and
+    dropping every table instead took about 100 times as long.
+    """
+    # Back to the pool first: a transaction left open would block the copy.
+    engine.dispose()
+    with engine.connect() as connection:
+        _empty_database.backup(connection.connection.driver_connection)
     session = TestingSessionLocal()
     try:
         yield session
     finally:
         session.close()
-        Base.metadata.drop_all(bind=engine)
 
 
 @pytest.fixture(scope="function")

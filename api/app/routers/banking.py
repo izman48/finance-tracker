@@ -23,6 +23,8 @@ from app.schemas import (
     BankConnectionURL,
     BankSyncConnectionResult,
     BankSyncResponse,
+    BulkCategoryResponse,
+    BulkCategoryUpdate,
     SyncAccountsResponse,
     SyncStatusResponse,
     SyncTransactionsRequest,
@@ -839,6 +841,29 @@ def get_transaction_facets(
         {m for m in ((tx.merchant_name or tx.description) for tx in txns) if m}
     )
     return TransactionFacetsResponse(categories=categories, merchants=merchants)
+
+
+@router.post("/transactions/category", response_model=BulkCategoryResponse)
+def set_transactions_category(
+    body: BulkCategoryUpdate,
+    current_user: CurrentUser,
+    db: Annotated[Session, Depends(get_db)],
+) -> BulkCategoryResponse:
+    """
+    Set (or clear) one category on many transactions, all or nothing.
+
+    The same result as a PATCH per transaction, reading the ledger once. One
+    id that isn't the caller's, foreign or unknown, is a 404 for the whole
+    request with nothing changed.
+    """
+    limit_user("bulk-category", current_user.id)
+    if not categorization.set_category_by_id(db, current_user.id, body.transaction_ids, body.category):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Transaction not found"
+        )
+    db.commit()
+    return BulkCategoryResponse(updated=len(set(body.transaction_ids)))
 
 
 @router.patch("/transactions/{transaction_id}", response_model=TransactionResponse)

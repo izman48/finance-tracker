@@ -140,6 +140,8 @@ LIMITS: dict[str, tuple[int, int]] = {
     # Claude's repayment candidates: each call decrypts up to a year (T-03-5).
     "repayment-candidates": (30, 60),
     "packs-bulk": (10, 60 * 60),
+    # One category on many transactions: each call reads the ledger once.
+    "bulk-category": (30, 60),
     # Share-code lookups (preview and import): guessing codes must not pay.
     "shared-lookup": (20, 60 * 60),
     # The other MCP-reachable reads that decrypt the ledger (part 3, sec-2).

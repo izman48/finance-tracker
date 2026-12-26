@@ -36,7 +36,9 @@ to `/insights`.
 `test_transaction_search.py`, `test_transaction_search_cost.py`,
 `test_provider_category_endpoints.py`;
 `api/tests/unit/test_transaction_search_window.py`, `test_counts_as.py`,
-`test_transfer_category.py`; `api/mcp/tests/test_search_transactions.py`.
+`test_transfer_category.py`; `api/mcp/tests/test_search_transactions.py`;
+UI `SpendingPage.test.tsx` (typing, ticking or opening a row redraws only what
+changed; Clear all drops text not yet searched).
 
 ## Touchpoints
 

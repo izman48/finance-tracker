@@ -6,9 +6,10 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models import AccountRole, Asset, AssetFlow, AssetValuation, Liability, Transaction
+from app.models import Account, AccountRole, Asset, AssetFlow, AssetValuation, Liability, Transaction
 
 from app.services.balance_sign import credit_owed
 from app.services import card_plans
@@ -247,14 +248,20 @@ def _earliest_data_date(db: Session, user) -> date | None:
     counted = [a.id for a in accounts if roles[a.id] != AccountRole.EXCLUDED]
     candidates: list[date] = []
     if counted:
-        first_tx = (
-            db.query(Transaction.transaction_date)
-            .filter(Transaction.account_id.in_(counted))
-            .order_by(Transaction.transaction_date.asc())
-            .first()
+        # Oldest row per account first, each one step into
+        # ix_transactions_account_date. Asked for the oldest across several
+        # accounts at once, Postgres can walk the date index through every
+        # other user's older rows instead.
+        oldest_in_account = (
+            select(func.min(Transaction.transaction_date))
+            .where(Transaction.account_id == Account.id)
+            .correlate(Account)
+            .scalar_subquery()
         )
+        per_account = select(oldest_in_account.label("oldest")).where(Account.id.in_(counted)).subquery()
+        first_tx = db.query(func.min(per_account.c.oldest)).scalar()
         if first_tx:
-            candidates.append(first_tx[0].date())
+            candidates.append(first_tx.date())
     first_val = (
         db.query(AssetValuation.valued_at)
         .join(Asset, AssetValuation.asset_id == Asset.id)

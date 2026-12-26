@@ -5,9 +5,9 @@ from datetime import datetime, timedelta, timezone
 from app.models import CategoryRule, Transaction
 from app.services.categorization import (
     MAX_PATTERN_LENGTH,
+    RuleIndex,
     _precedence,
     _rule_matches,
-    categorize,
     set_by_rule_since,
     validate_pattern,
 )
@@ -81,23 +81,23 @@ class TestPrecedence:
         imported = make_rule("deliveroo", category="Food shopping", source="imported")
         ordered = sorted([imported, own], key=_precedence)
         assert ordered[0] is own
-        assert categorize(ordered, make_tx(merchant="Deliveroo")) == "Eating out"
+        assert RuleIndex(ordered).first(make_tx(merchant="Deliveroo")).category == "Eating out"
 
     def test_exact_beats_contains(self):
         exact = make_rule("deliveroo", match_type="exact", category="Exact")
         contains = make_rule("deliveroo", match_type="contains", category="Contains")
         ordered = sorted([contains, exact], key=_precedence)
-        assert categorize(ordered, make_tx(merchant="Deliveroo")) == "Exact"
+        assert RuleIndex(ordered).first(make_tx(merchant="Deliveroo")).category == "Exact"
 
     def test_longer_pattern_beats_shorter(self):
         short = make_rule("tesco", category="Groceries")
         long = make_rule("tesco fuel", category="Transport")
         ordered = sorted([short, long], key=_precedence)
-        assert categorize(ordered, make_tx(merchant="TESCO FUEL 0392")) == "Transport"
+        assert RuleIndex(ordered).first(make_tx(merchant="TESCO FUEL 0392")).category == "Transport"
 
     def test_no_match_returns_none(self):
         rules = sorted([make_rule("spotify")], key=_precedence)
-        assert categorize(rules, make_tx(merchant="Netflix")) is None
+        assert RuleIndex(rules).first(make_tx(merchant="Netflix")) is None
 
 
 class TestSetByRuleSince:

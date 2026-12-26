@@ -48,10 +48,12 @@ rules, so there is nothing to mirror.
 **Services**: `services/categorization.py`: `category_from_provider`,
 `validate_pattern` (length cap; a regex must compile on RE2, the linear-time engine every regex rule runs on since T-12-10b, so no back-references, look-arounds or conditional groups; a stored regex RE2 can't run is skipped by `active_rules`, logging a count only), precedence (own beats imported; exact beats contains
 beats regex; longer beats shorter), `apply_rules` (respects per-field locks),
-`learn_and_apply`. `apply_rules` and `rules/impact` match through `RuleIndex`
-(exact rules by lookup, each distinct text tried once per run); it must give
-`_rule_matches`' answers (`test_rule_index.py`) and holds decrypted text, so it
-never outlives the request.
+`learn_and_apply` (one hand-set category) and `set_category` (many at once,
+the ledger read once), one at a time per user (the user row, `FOR UPDATE`).
+`apply_rules` and `rules/impact` match through `RuleIndex` (exact rules by
+lookup, each distinct text tried once per run); it must give `_rule_matches`'
+answers (`test_rule_index.py`) and holds decrypted text, so it never outlives
+the request.
 
 **UI**: `/rules` (`RulesPage`, user menu), `AddRuleModal` (also from
 Spending), `ImportRulePackModal`, `/r/:code` (`ImportSharedPage`).

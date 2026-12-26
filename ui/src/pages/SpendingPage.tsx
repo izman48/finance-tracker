@@ -4,6 +4,7 @@ import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts'
 import { analyticsAPI, bankingAPI, TransactionQuery } from '../services/api'
 import { Account, CashflowSummary, Transaction } from '../types'
 import { accountOptionGroups } from '../lib/accountOptions'
+import { BULK_CATEGORY_MAX, BULK_CATEGORY_TOO_MANY, bulkCategoryError } from '../lib/bulkCategory'
 import { gbp, money, dateDMY } from '../lib/format'
 import { fetchWholeLedger } from '../lib/ledgerExport'
 import MonthlySpendingChart from '../components/MonthlySpendingChart'
@@ -485,20 +486,27 @@ export default function SpendingPage() {
 
   const bulkApply = async () => {
     if (selectedIds.size === 0) return
+    if (selectedIds.size > BULK_CATEGORY_MAX) {
+      showToast(BULK_CATEGORY_TOO_MANY, { tone: 'err' })
+      return
+    }
     setBulkBusy(true)
     try {
-      await Promise.all(
-        Array.from(selectedIds).map((id) =>
-          bankingAPI.updateTransaction(id, { category: bulkCategory || null }),
-        ),
-      )
+      await bankingAPI.setTransactionsCategory(Array.from(selectedIds), bulkCategory || null)
       setBulkMode(false)
       setSelectedIds(new Set())
       setBulkCategory('')
       reloadAll()
     } catch (e) {
+      const message = bulkCategoryError(e)
+      if (!message) return
       console.error('Bulk update failed', e)
-      showToast('Failed to update some transactions', { tone: 'err' })
+      showToast(message, { tone: 'err' })
+      if ((e as { response?: { status?: number } }).response?.status === 404) {
+        setBulkMode(false)
+        setSelectedIds(new Set())
+      }
+      reloadAll() // show what is really saved
     } finally {
       setBulkBusy(false)
     }

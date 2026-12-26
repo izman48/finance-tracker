@@ -567,6 +567,9 @@ export const bankingAPI = {
     api.get<{ categories: string[]; merchants: string[] }>('/banking/transactions/facets'),
   updateTransaction: (transactionId: string, data: { category?: string | null; subcategory?: string | null; counts_as?: string | null }) =>
     api.patch(`/banking/transactions/${transactionId}`, data),
+  /** One category (null clears it) on many transactions, all or nothing. */
+  setTransactionsCategory: (transactionIds: string[], category: string | null) =>
+    api.post<{ updated: number }>('/banking/transactions/category', { transaction_ids: transactionIds, category }),
   disconnectAllBanks: () => api.post('/banking/disconnect'),
   disconnectBank: (connectionId: string) => api.delete(`/banking/connections/${connectionId}`),
 }
